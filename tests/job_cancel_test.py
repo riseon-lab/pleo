@@ -11,7 +11,7 @@ from backend import jobs
 
 async def check_stop(phase):
     entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    job = dict(id="cancel-check", model_id="z-image-base", prompt="test", negative_prompt="",
+    job = dict(id="cancel-check", model_id="qwen-image-2.1", prompt="test", negative_prompt="",
                steps=4, cfg=1, width=64, height=64, seed=42, loras=[], ref_bytes=None, video_bytes=None)
 
     async def pause(*_args):

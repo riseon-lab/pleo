@@ -4,10 +4,9 @@ The interface opens into Character Studio: an editorial character preview and
 an icon-based prompt workbench. Choose from 160 camera, scene, action, pose,
 outfit, expression, lighting and detail directions, add a LoRA trigger and
 optional extra instructions, then review the exact prompt before generation.
-Manual prompts and all existing image/video controls remain available.
+Qwen Image 2.1 handles text-to-image generation and reference-image editing.
 
-LoRA stacking keeps per-file strengths and enable switches, including Wan's
-separate high/low strengths. **Save direction** stores the recipe, model,
+LoRA stacking keeps per-file strengths and enable switches. **Save direction** stores the recipe, model,
 generation settings and stack in the current browser. These are local presets,
 not trained characters; clearing browser storage removes them.
 
@@ -109,7 +108,7 @@ discarded when the job finishes; they are not stored in history or assets.
   repo. Auto-caption with the Qwen2.5-VL captioner (own venv/runner; mock
   captions locally). Trigger words are saved per dataset and auto-prepended.
   ⚠ Dataset images are plaintext on the volume — training needs raw pixels.
-- **Training**: LoRA jobs on Z Image Base / Qwen Image 2512 / Qwen Image 2.1 via
+- **Training**: LoRA jobs on Qwen Image 2.1 via
   [ostris/ai-toolkit](https://github.com/ostris/ai-toolkit) (mock-simulated
   locally). Checkpoints every 250, 500, or 1000 steps plus manual "save now";
   sample images per checkpoint from separate prompt boxes; ETA and

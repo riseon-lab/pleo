@@ -90,32 +90,13 @@ check("cross-origin POST still rejected behind proxy", r.status_code == 403, r.t
 # --- models ---
 r = c.get("/api/models", headers=H)
 models = r.json()
-check("models list (8, mock mode)", len(models["models"]) == 8 and models["mock"] is True, r.text[:200])
+check("single model in mock mode", len(models["models"]) == 1 and models["mock"] is True, r.text[:200])
 qwen21 = next((m for m in models["models"] if m["id"] == "qwen-image-2.1"), None)
 check("Qwen Image 2.1 metadata and sampling defaults", qwen21 and
       qwen21["repo_id"] == "Qwen/Qwen-Image-2.1" and qwen21["kind"] == "txt2img" and
       qwen21["supports_reference_image"] is True and qwen21["defaults"]["steps"] == 40 and
       qwen21["defaults"]["cfg"] == 1 and qwen21["trainable"] is True, str(qwen21))
-wan_model = next((m for m in models["models"] if m["id"] == "wan-2.2-i2v-a14b-lightning"), None)
-check("Wan distilled quality model metadata", wan_model and wan_model["kind"] == "img2video" and
-      "2026-04-12" in wan_model["distilled_experts"]["name"] and
-      wan_model["video"]["denoising_step_indices"] == [1000.0, 750.0, 500.0, 250.0] and
-      wan_model["video"]["timesteps"] == [1000.0, 937.5001, 833.3333, 625.0] and
-      wan_model["video"]["sample_shift"] == 5.0 and wan_model["video"]["boundary"] == 0.9 and
-      wan_model["video"]["boundary_step_index"] == 2 and
-      wan_model["video"]["fps_options"] == [12, 16, 20, 24] and
-      wan_model["video"]["seconds_options"] == [3, 4, 5, 6, 7, 8] and
-      wan_model["lora_defaults"] == {"high_strength": 0.7, "low_strength": 0.5, "max_stack": 4} and
-      wan_model["output_mime"] == "video/mp4", str(wan_model))
-animate_model = next((m for m in models["models"] if m["id"] == "wan-animate-2-14b-distilled"), None)
-vace_model = next((m for m in models["models"] if m["id"] == "wan-2.1-vace-14b"), None)
-check("Wan Animate and VACE metadata", animate_model and animate_model["kind"] == "motion2video" and
-      animate_model["defaults"]["steps"] == 10 and animate_model["video"]["output_fps"] == 24 and
-      vace_model and vace_model["kind"] == "video2video" and vace_model["video"]["max_frames"] == 81 and
-      vace_model["video"]["output_fps"] == 16, str((animate_model, vace_model)))
 from backend import models_api, proc, runner_manager
-from backend.models_api import _sources, _wanted
-from backend.registry import get_model
 from runners import runner as model_runner
 load_failure = httpx.Response(500, json={"error": "incompatible Wan checkpoint"})
 check("runner load failure preserves model error",
@@ -147,17 +128,10 @@ finally:
 check("corrupt Wan cache is force-downloaded and re-verified",
       verified_weight == str(good_weight) and download_calls == [False, True], str(download_calls))
 
-wan_base_source = _sources(get_model("wan-2.2-i2v-a14b-lightning"))[0]
-check("Wan download keeps expert configs but skips replaced weights",
-      "transformer/config.json" in wan_base_source["required"] and
-      _wanted(wan_base_source, "transformer/config.json") and
-      not _wanted(wan_base_source, "transformer/diffusion_pytorch_model-00001-of-00012.safetensors"),
-      str(wan_base_source))
-
 saved_runner_state = dict(runner_manager._state)
-runner_manager._state.update(model_id="z-image-turbo", status="starting", proc=None)
+runner_manager._state.update(model_id="qwen-image-2.1", status="starting", proc=None)
 try:
-    asyncio.run(runner_manager.delete_weights("z-image-turbo"))
+    asyncio.run(runner_manager.delete_weights("qwen-image-2.1"))
     starting_delete_blocked = False
 except RuntimeError:
     starting_delete_blocked = True
@@ -167,15 +141,15 @@ finally:
 check("model weights delete blocked while runner starts", starting_delete_blocked)
 
 with models_api._dl_lock:
-    models_api._downloads["z-image-turbo"] = {"status": "downloading"}
+    models_api._downloads["qwen-image-2.1"] = {"status": "downloading"}
 try:
-    asyncio.run(models_api.delete_weights("z-image-turbo"))
+    asyncio.run(models_api.delete_weights("qwen-image-2.1"))
     download_delete_status = None
 except Exception as e:
     download_delete_status = getattr(e, "status_code", None)
 finally:
     with models_api._dl_lock:
-        models_api._downloads.pop("z-image-turbo", None)
+        models_api._downloads.pop("qwen-image-2.1", None)
 check("model weights delete blocked during download", download_delete_status == 409,
       str(download_delete_status))
 
@@ -200,7 +174,7 @@ threading.Thread(target=sse_reader, daemon=True).start()
 time.sleep(0.5)
 
 # --- generation (mock) ---
-gen = {"model_id": "z-image-turbo", "prompt": "a lighthouse at dusk", "negative_prompt": "",
+gen = {"model_id": "qwen-image-2.1", "prompt": "a lighthouse at dusk", "negative_prompt": "",
        "steps": 4, "cfg": 0, "width": 256, "height": 320, "seed": 42, "loras": []}
 r = c.post("/api/generate", headers=H, json=gen)
 check("submit generation", r.status_code == 200, r.text)
@@ -254,136 +228,6 @@ for reference in (None, base64.b64encode(png).decode()):
         r = c.get(f"/api/results/{qwen_result_id}", headers=H)
         check("Qwen 2.1 result is PNG", r.status_code == 200 and r.content[:4] == b"\x89PNG")
         c.delete(f"/api/results/{qwen_result_id}", headers=H)
-
-# --- Wan 2.2 I2V distilled quality profile (mock MP4 + dual-stage LoRAs) ---
-wan_lora_a = loras_dir / "wan-a.safetensors"
-wan_lora_b = loras_dir / "wan-b.safetensors"
-wan_lora_a.write_bytes(b"wan-lora-a")
-wan_lora_b.write_bytes(b"wan-lora-b")
-wan = {**gen, "model_id": "wan-2.2-i2v-a14b-lightning", "steps": 40, "cfg": 9,
-       "video_tier": "480p", "num_frames": 81, "fps": 16,
-       "loras": [{"file": wan_lora_a.name},
-                 {"file": wan_lora_b.name, "high_strength": 0.35, "low_strength": 0.8}],
-       "ref_image_b64": base64.b64encode(png).decode()}
-r = c.post("/api/generate", headers=H, json=wan)
-check("submit Wan image-to-video", r.status_code == 200, r.text)
-wan_job = r.json()["job"]
-check("Wan profile locked to distilled settings", wan_job["steps"] == 4 and
-      wan_job["num_frames"] == 81 and wan_job["fps"] == 16, str(wan_job))
-check("Wan derives source aspect at 480p area", (wan_job["width"], wan_job["height"]) == (560, 704), str(wan_job))
-deadline = time.time() + 30
-wan_done = None
-while time.time() < deadline:
-    q = c.get("/api/queue", headers=H).json()
-    wan_done = next((j for j in q["history"] if j["id"] == wan_job["id"]), None)
-    if wan_done:
-        break
-    time.sleep(0.5)
-check("Wan job completed", wan_done and wan_done["status"] == "done", str(wan_done))
-r = c.get(f"/api/results/{wan_done['result_id']}", headers=H)
-check("Wan result is playable MP4 MIME", r.status_code == 200 and
-      r.headers.get("content-type", "").startswith("video/mp4") and r.content[4:8] == b"ftyp", r.text[:100])
-wan_meta = json.loads(base64.b64decode(r.headers["x-pleo-meta-plain"]))
-check("Wan result records baked profile", wan_meta["cfg"] == 1 and wan_meta["steps"] == 4 and
-      "2026-04-12" in wan_meta["distilled_profile"] and wan_meta["fps"] == 16 and
-      wan_meta["lora_strengths"] == [{"high": 0.7, "low": 0.5}, {"high": 0.35, "low": 0.8}], str(wan_meta))
-wan_runner = c.get("/api/models", headers=H).json()["runner"]
-check("Wan runner stays warm between clips",
-      wan_runner["status"] == "ready" and wan_runner["model_id"] == wan["model_id"], str(wan_runner))
-c.delete(f"/api/results/{wan_done['result_id']}", headers=H)
-
-r = c.post("/api/generate", headers=H, json={**wan, "video_tier": "720p", "video_aspect": "9:16",
-                                                    "num_frames": 97, "fps": 12})
-check("Wan accepts portrait framing", r.status_code == 200, r.text)
-portrait_job = r.json()["job"]
-check("Wan portrait uses exact 9:16 720p dimensions", (portrait_job["width"], portrait_job["height"]) == (720, 1280) and
-      portrait_job["video_aspect"] == "9:16" and portrait_job["num_frames"] == 97 and portrait_job["fps"] == 12,
-      str(portrait_job))
-check("cancel portrait check job", c.post(f"/api/jobs/{portrait_job['id']}/cancel", headers=H).status_code == 200)
-
-r = c.post("/api/generate", headers=H, json={**wan, "ref_image_b64": None})
-check("Wan without source rejected", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**wan, "ref_image_b64": "not base64"})
-check("Wan invalid source base64 rejected", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**wan,
-           "ref_image_b64": base64.b64encode(b"not an image").decode()})
-check("Wan invalid source image rejected", r.status_code == 400, r.text)
-for image_format in ("GIF", "TIFF"):
-    image_buf = io.BytesIO()
-    Image.new("RGB", (2, 2)).save(image_buf, format=image_format)
-    r = c.post("/api/generate", headers=H, json={**wan,
-               "ref_image_b64": base64.b64encode(image_buf.getvalue()).decode()})
-    check(f"Wan {image_format} source rejected", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**wan, "loras": [{"file": wan_lora_a.name}] * 5})
-check("Wan bounds LoRA stack for VRAM", r.status_code == 400 and "at most 4" in r.text, r.text)
-r = c.post("/api/generate", headers=H, json={**wan,
-           "loras": [{"file": wan_lora_a.name, "high_strength": 2.1, "low_strength": 0.5}]})
-check("Wan validates per-stage LoRA strengths", r.status_code == 422, r.text)
-r = c.post("/api/generate", headers=H, json={**wan, "video_aspect": "square"})
-check("Wan rejects unsupported framing", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**wan, "num_frames": 82})
-check("Wan rejects off-grid duration", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**wan, "fps": 8})
-check("Wan rejects unsupported fps", r.status_code == 400, r.text)
-
-# --- Raw driving-video paths: Wan Animate + VACE (mock MP4) ---
-driving_b64 = model_runner.MOCK_MP4_B64
-animate = {**gen, "model_id": "wan-animate-2-14b-distilled", "steps": 99, "cfg": 9,
-           "video_tier": "480p", "video_aspect": "source", "num_frames": 25, "fps": 24,
-           "ref_image_b64": base64.b64encode(png).decode(), "ref_video_b64": driving_b64}
-r = c.post("/api/generate", headers=H, json=animate)
-check("submit Wan Animate with raw driving MP4", r.status_code == 200, r.text)
-animate_job = r.json()["job"]
-check("Wan Animate uses distilled timing", animate_job["steps"] == 10 and animate_job["fps"] == 24 and
-      animate_job["num_frames"] == 25, str(animate_job))
-
-deadline = time.time() + 30
-animate_done = None
-while time.time() < deadline:
-    animate_done = next((j for j in c.get("/api/queue", headers=H).json()["history"]
-                         if j["id"] == animate_job["id"]), None)
-    if animate_done:
-        break
-    time.sleep(0.5)
-check("Wan Animate job completed", animate_done and animate_done["status"] == "done", str(animate_done))
-if animate_done and animate_done.get("result_id"):
-    r = c.get(f"/api/results/{animate_done['result_id']}", headers=H)
-    check("Wan Animate result is MP4", r.status_code == 200 and r.content[4:8] == b"ftyp", r.text[:100])
-    c.delete(f"/api/results/{animate_done['result_id']}", headers=H)
-
-vace = {**animate, "model_id": "wan-2.1-vace-14b", "steps": 2, "cfg": 5,
-        "width": 640, "height": 480, "num_frames": 17, "fps": 60}
-r = c.post("/api/generate", headers=H, json=vace)
-check("submit VACE source-video recreation", r.status_code == 200, r.text)
-vace_job = r.json()["job"]
-check("VACE keeps controls and locks output fps", vace_job["steps"] == 2 and
-      vace_job["fps"] == 16 and vace_job["num_frames"] == 17, str(vace_job))
-
-deadline = time.time() + 30
-vace_done = None
-while time.time() < deadline:
-    vace_done = next((j for j in c.get("/api/queue", headers=H).json()["history"]
-                      if j["id"] == vace_job["id"]), None)
-    if vace_done:
-        break
-    time.sleep(0.5)
-check("VACE job completed", vace_done and vace_done["status"] == "done", str(vace_done))
-if vace_done and vace_done.get("result_id"):
-    r = c.get(f"/api/results/{vace_done['result_id']}", headers=H)
-    check("VACE result is MP4", r.status_code == 200 and r.content[4:8] == b"ftyp", r.text[:100])
-    c.delete(f"/api/results/{vace_done['result_id']}", headers=H)
-
-r = c.post("/api/generate", headers=H, json={**animate, "ref_video_b64": None})
-check("guided video model requires a driving clip", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**animate,
-           "ref_video_b64": base64.b64encode(b"not an mp4").decode()})
-check("guided video model rejects a non-MP4 clip", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**animate, "loras": [{"file": wan_lora_a.name}]})
-check("guided video models reject unsupported LoRAs", r.status_code == 400, r.text)
-r = c.post("/api/generate", headers=H, json={**gen, "ref_video_b64": driving_b64})
-check("image models reject unused driving clips", r.status_code == 400, r.text)
-wan_lora_a.unlink()
-wan_lora_b.unlink()
 
 # --- encrypted asset roundtrip (server sees opaque bytes) ---
 blob = os.urandom(50000)
@@ -464,7 +308,7 @@ check("FHD auto-snapped to latent grid (1080 -> 1072)",
 r = c.post("/api/generate", headers=H, json={**gen, "steps": 1, "width": 250})
 check("odd width auto-rounded (250 -> 256)", r.status_code == 200 and r.json()["job"]["width"] == 256, r.text[:200])
 r = c.post("/api/generate", headers=H, json={**gen, "model_id": "qwen-image-edit-2511"})
-check("edit model without ref image rejected", r.status_code == 400, r.text)
+check("retired generation model rejected", r.status_code == 404, r.text)
 r = c.post("/api/generate", headers=H, json={**gen, "loras": [{"file": "../../../etc/passwd", "strength": 1}]})
 check("lora path traversal rejected", r.status_code == 400, r.text)
 
@@ -589,7 +433,7 @@ r = c.post(f"/api/datasets/{ds_id}/autocaption", headers=H, json={"overwrite": T
 check("autocaption without captioner rejected", r.status_code == 409, r.text)
 envs = c.get("/api/envs", headers=H).json()
 check("envs list includes captioner + trainer components",
-      "captioner" in envs and "trainer" in envs and "z-image-base" in envs, str(envs.keys()))
+      "captioner" in envs and "trainer" in envs and "qwen-image-2.1" in envs, str(envs.keys()))
 r = c.get("/api/captioner", headers=H)
 check("captioner status exposes weights info", "weights" in r.json() and "weights_bytes" in r.json(), r.text)
 r = c.delete("/api/captioner/weights", headers=H)
@@ -622,12 +466,12 @@ check("toolkit install (mock short-circuit)", r.status_code == 200, r.text)
 r = c.get("/api/training/toolkit", headers=H)
 check("toolkit ready after mock install", r.json()["status"] == "ready", r.text)
 
-base_job = {"name": "cancel me", "dataset_id": ds_id, "base_model": "z-image-base",
+base_job = {"name": "cancel me", "dataset_id": ds_id, "base_model": "qwen-image-2.1",
             "trigger_word": "zxq99", "steps": 3000, "checkpoint_steps": [250],
             "sample_prompts": ["zxq99 portrait"], "rank": 16, "lr": 0.0001,
             "resolution": 512, "batch_size": 1}
 r = c.post("/api/training/jobs", headers=H, json={**base_job, "base_model": "qwen-image-edit-2511"})
-check("non-trainable base rejected", r.status_code == 400, r.text)
+check("retired training base rejected", r.status_code == 404, r.text)
 r = c.post("/api/training/jobs", headers=H, json={**base_job, "optimizer": "sgd-turbo"})
 check("unknown optimizer rejected", r.status_code == 400, r.text)
 r = c.post("/api/training/jobs", headers=H, json={**base_job, "lr_scheduler": "wavy"})

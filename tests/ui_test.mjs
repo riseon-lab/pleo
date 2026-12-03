@@ -43,7 +43,7 @@ const browser = await chromium.launch(process.env.PLEO_CHROMIUM_PATH
   ? { executablePath: process.env.PLEO_CHROMIUM_PATH }
   : {});
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-await page.addInitScript(() => localStorage.setItem('pleo-loras:z-image-base', JSON.stringify([
+await page.addInitScript(() => localStorage.setItem('pleo-loras:qwen-image-2.1', JSON.stringify([
   { file: 'saved-disabled.safetensors', strength: 0.8, enabled: false },
 ])));
 const pageErrors = [];
@@ -102,7 +102,7 @@ await page.screenshot({ path: SHOTS + '03-done.png' });
 const queueBadges = await page.locator('.queue-item .badge').allTextContents();
 check('queue shows completed job', queueBadges.includes('done'), queueBadges.join(','));
 const headBadge = await page.locator('.view-head .badge').textContent();
-check('runner badge live-updates with model name', headBadge.toLowerCase().includes('z image base') && headBadge.includes('ready'), headBadge);
+check('runner badge live-updates with model name', headBadge.toLowerCase().includes('qwen image 2.1') && headBadge.includes('ready'), headBadge);
 
 // lightbox from preview
 await page.click('.preview-box img');
@@ -114,7 +114,7 @@ await page.screenshot({ path: SHOTS + '04-lightbox.png' });
 await page.keyboard.press('Escape');
 
 // Live enlarged previews keep updating and can stop the current Qwen job.
-await page.getByLabel('Model', { exact: true }).selectOption('qwen-image-2.1');
+check('only Qwen Image 2.1 is selectable', await page.locator('#studio-model option').count() === 1 && await page.locator('#studio-model').inputValue() === 'qwen-image-2.1');
 await page.fill('.grid2 label:has(span:text("Steps")) input', '30');
 await page.getByLabel('Output format', { exact: true }).selectOption('Square 512 × 512');
 await page.getByRole('button', { name: 'Generate image', exact: true }).click();
@@ -133,7 +133,6 @@ check('stop from enlarged preview ends motion without saving a final result',
   (await page.locator('.generation-label').textContent()).includes('not saved'));
 await page.keyboard.press('Escape');
 await page.emulateMedia({ reducedMotion: 'no-preference' });
-await page.getByLabel('Model', { exact: true }).selectOption('z-image-base');
 
 // ---- assets: decrypt on the fly ----
 await navigate('assets');
@@ -161,116 +160,10 @@ check('tile menu closes on outside click', await page.locator('.tile-pop:not([hi
 await navigate('models');
 await page.waitForSelector('.model-card');
 const cards = await page.locator('.model-card').count();
-check('8 model cards', cards === 8, String(cards));
+check('single Qwen Image 2.1 model card', cards === 1 && await page.locator('.model-card h3').textContent() === 'Qwen Image 2.1');
 const chips = await page.locator('.model-card .badge').allTextContents();
 check('mock mode badges shown', chips.some(c => c.includes('mock')), chips.join(','));
 await page.screenshot({ path: SHOTS + '06-models.png' });
-
-// ---- Wan image-to-video controls + encrypted MP4 result ----
-await navigate('running');
-await page.selectOption('label:has(span:text("Model")) select', 'wan-2.2-i2v-a14b-lightning');
-check('Wan quality profile shown', await page.locator('.wan-baked:visible').textContent()
-  .then(t => t.includes('CFG 1 / 1') && t.includes('81 frames')));
-check('Wan optimal timing defaults to 5 seconds at 16 fps',
-  await page.locator('.video-seconds button[aria-pressed="true"]').textContent() === '5s' &&
-  await page.locator('.video-fps button[aria-pressed="true"]').textContent() === '16 fps');
-check('Wan hides incompatible freeform controls',
-  await page.locator('label:has(span:text("Negative prompt")):visible, label:has(span:text-is("Resolution")):visible, .grid2:has(span:text("Steps")):visible, .grid2:has(span:text("Width")):visible').count() === 0);
-check('Wan explains why negative prompting is unavailable',
-  (await page.locator('label:has(span:text-is("Prompt")) .field-help:visible').textContent()).includes('does not use a negative prompt'));
-await page.locator('.video-source-actions input[type=file]').first().setInputFiles({
-  name: 'start.gif', mimeType: 'image/gif', buffer: tinyPng(1),
-});
-await page.waitForSelector('.toast-error:has-text("JPG, PNG or WebP")');
-check('Wan rejects unsupported start-image formats before upload', await page.locator('.video-source-empty:visible').count() === 1);
-await page.locator('.video-source-actions input[type=file]').first().setInputFiles({
-  name: 'start.png', mimeType: 'image/png', buffer: tinyPng(2),
-});
-await page.waitForFunction(() => document.querySelector('.video-output-line')?.textContent.includes('624×624'));
-check('Wan derives output from source aspect', (await page.locator('.video-output-line').textContent()).includes('624×624'));
-await page.waitForFunction(async () => {
-  const token = sessionStorage.getItem('pleo-token');
-  const response = await fetch('/api/assets', { headers: { Authorization: `Bearer ${token}` } });
-  return (await response.json()).assets.filter(a => a.kind === 'reference').length === 1;
-});
-await page.locator('.video-source-actions input[type=file]').first().setInputFiles({
-  name: 'replacement.png', mimeType: 'image/png', buffer: tinyPng(3),
-});
-await page.waitForFunction(async () => {
-  const token = sessionStorage.getItem('pleo-token');
-  const response = await fetch('/api/assets', { headers: { Authorization: `Bearer ${token}` } });
-  return (await response.json()).assets.filter(a => a.kind === 'reference').length === 2;
-});
-check('replacing a local reference keeps both encrypted assets', true);
-await page.click('.video-tier button:has-text("720p")');
-check('Wan 720p quality tier derives its larger output', (await page.locator('.video-output-line').textContent()).includes('960×960'));
-await page.click('.video-tier button:has-text("Portrait 9:16")');
-check('Wan portrait framing shows its exact centre-cropped output',
-  (await page.locator('.video-output-line').textContent()).includes('720×1280') &&
-  await page.locator('.video-source-drop.portrait').count() === 1);
-const wanPortraitBox = await page.locator('.preview-box').boundingBox();
-check('Wan generation monitor follows portrait output dimensions',
-  wanPortraitBox && wanPortraitBox.height > wanPortraitBox.width * 1.7, JSON.stringify(wanPortraitBox));
-await page.click('.video-seconds button:has-text("8s")');
-await page.click('.video-fps button:has-text("12 fps")');
-check('Wan timing pills calculate a valid long clip',
-  (await page.locator('.wan-baked').textContent()).includes('97 frames') &&
-  (await page.locator('button:text("Generate 8s video")').count()) === 1);
-await setPrompt('slow cinematic push-in');
-await page.click('button:text("Generate 8s video")');
-await page.waitForSelector('.toast:has-text("Video generation started")');
-await navigate('models');
-await page.waitForFunction(async () => {
-  const token = sessionStorage.getItem('pleo-token');
-  const response = await fetch('/api/queue', { headers: { Authorization: `Bearer ${token}` } });
-  const queue = await response.json();
-  return queue.history.some(j => j.model_id === 'wan-2.2-i2v-a14b-lightning' && j.status === 'done' && j.result_id && !j.asset_id);
-}, { timeout: 60000 });
-await navigate('running');
-await page.waitForSelector('.toast-success:has-text("Saved to assets")', { timeout: 20000 });
-await page.waitForSelector('.preview-box video:not([hidden])', { timeout: 10000 });
-await page.waitForFunction(() => document.querySelector('.preview-box video')?.readyState >= 1);
-check('completed Wan result resumes after navigation and decodes as video',
-  (await page.locator('.preview-box video').getAttribute('src')).startsWith('blob:'));
-const resumedWanBox = await page.locator('.preview-box').boundingBox();
-check('resumed Wan monitor retains generated dimensions',
-  resumedWanBox && resumedWanBox.height > resumedWanBox.width * 1.7, JSON.stringify(resumedWanBox));
-const wanSaved = await page.evaluate(async () => {
-  const token = sessionStorage.getItem('pleo-token');
-  const response = await fetch('/api/queue', { headers: { Authorization: `Bearer ${token}` } });
-  const queue = await response.json();
-  return queue.history.find(j => j.model_id === 'wan-2.2-i2v-a14b-lightning' && j.status === 'done');
-});
-check('Wan result keeps video MIME, 720p portrait framing, and encrypted asset link',
-  wanSaved?.mime === 'video/mp4' && wanSaved?.video_tier === '720p' && wanSaved?.video_aspect === '9:16' &&
-  wanSaved?.width === 720 && wanSaved?.height === 1280 && wanSaved?.num_frames === 97 && wanSaved?.fps === 12 &&
-  Boolean(wanSaved?.asset_id), JSON.stringify(wanSaved));
-const storedPrefix = await page.evaluate(async (assetId) => {
-  const token = sessionStorage.getItem('pleo-token');
-  const response = await fetch(`/api/assets/${assetId}/blob`, { headers: { Authorization: `Bearer ${token}` } });
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  return String.fromCharCode(...bytes.slice(4, 8));
-}, wanSaved.asset_id);
-check('saved MP4 is ciphertext on the server', storedPrefix !== 'ftyp', storedPrefix);
-
-await page.selectOption('label:has(span:text("Model")) select', 'wan-animate-2-14b-distilled');
-check('Wan Animate exposes reference image + driving video controls',
-  await page.locator('.field:has(> span:text-is("Driving video")):visible').count() === 1 &&
-  (await page.locator('.wan-baked:visible').textContent()).includes('Wan Animate 2 distilled'));
-check('Wan Animate keeps distilled prompt controls locked',
-  await page.locator('label:has(span:text("Negative prompt")):visible, .grid2:has(span:text("Steps")):visible').count() === 0);
-
-await page.selectOption('label:has(span:text("Model")) select', 'wan-2.1-vace-14b');
-check('VACE exposes source video plus editable guidance controls',
-  await page.locator('.field:has(> span:text-is("Source video")):visible').count() === 1 &&
-  await page.locator('label:has(span:text("Negative prompt")):visible').count() === 1 &&
-  await page.locator('.grid2:has(span:text("Steps")):visible').count() === 1 &&
-  (await page.locator('.wan-baked:visible').textContent()).includes('VACE 14B'));
-await page.selectOption('label:has(span:text("Model")) select', 'z-image-base');
-
-await navigate('assets');
-await page.waitForFunction(() => document.querySelector('.asset-tile video')?.readyState >= 1, { timeout: 15000 });
-check('encrypted MP4 decrypts and remains playable in Assets', await page.locator('.asset-tile video').count() === 1);
 
 // ---- loras ----
 await navigate('loras');

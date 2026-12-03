@@ -46,7 +46,10 @@ export async function render(root) {
     return;
   }
   let modelId = getUI().selectedModel;
-  if (!models.some(m => m.id === modelId)) modelId = models[0].id;
+  if (!models.some(m => m.id === modelId)) {
+    modelId = models[0].id;
+    saveUI({ selectedModel: modelId });
+  }
   let model = models.find(m => m.id === modelId);
   let params = getParams(modelId, defaultsOf(model));
   let loraStack = normalizeStack(getLoraStack(modelId), model.lora_defaults);
@@ -290,7 +293,8 @@ export async function render(root) {
       if (next) { modelSel.value = next.id; modelSel.dispatchEvent(new Event('change')); }
     } }, icon(i ? 'video' : 'photo'), label)));
   const directionPanel = h('aside', { class: 'studio-direction', 'aria-label': 'Selected direction' },
-    h('div', { class: 'section-eyebrow' }, 'YOUR DIRECTION'), directionList, modeSwitch,
+    h('div', { class: 'section-eyebrow' }, 'YOUR DIRECTION'), directionList,
+    models.some(m => isVideoKind(m.kind)) && models.some(m => !isVideoKind(m.kind)) ? modeSwitch : null,
     h('button', { class: 'studio-queue-link', onclick: () => { queueCard.open = true; queueCard.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
       icon('stack-2'), 'View queue & results'),
     h('p', { class: 'muted studio-note' }, 'Watch your direction take shape. Early previews are approximate; stop the run if it heads the wrong way.'));

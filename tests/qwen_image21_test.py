@@ -134,7 +134,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runners"))
 from runners import trainer
 
 previous_config = trainer.CONFIG
-catalog = json.loads((Path(__file__).resolve().parents[1] / "models.json").read_text())["models"]
 try:
     with tempfile.TemporaryDirectory() as directory:
         trainer.CONFIG = {"base_model": model, "job_dir": directory, "dataset_dir": directory}
@@ -151,12 +150,7 @@ try:
             assert cfg["train"]["cache_text_embeddings"] and cfg["train"]["timestep_type"] == "shift"
             assert cfg["sample"]["guidance_scale"] == 1 and cfg["sample"]["sample_steps"] == 40
             assert cfg["save"]["save_every"] == 250 and cfg["network"]["linear_alpha"] == 16
-        for base_id, arch in (("qwen-image-2512", "qwen_image"), ("z-image-base", "zimage")):
-            trainer.CONFIG["base_model"] = next(m for m in catalog if m["id"] == base_id)
-            cfg = json.loads(trainer.build_toolkit_config(job).read_text())["config"]["process"][0]
-            assert cfg["model"]["arch"] == arch
-            assert cfg["sample"]["guidance_scale"] == 3 and cfg["sample"]["sample_steps"] == 25
 finally:
     trainer.CONFIG = previous_config
 
-print("PASS  Qwen 2.1 inference, alpha, stacked/fused LoRAs, training profiles and legacy compatibility")
+print("PASS  Qwen 2.1 inference, alpha, stacked/fused LoRAs, training profiles")
