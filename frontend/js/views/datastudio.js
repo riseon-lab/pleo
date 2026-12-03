@@ -120,7 +120,13 @@ async function renderDetail(body, dsId, offs) {
     capBtn.onclick = async () => {
       capBtn.disabled = true;
       capBtn.textContent = s.status === 'stopped' ? 'Starting…' : 'Stopping…';
-      try { await api(`/api/captioner/${s.status === 'stopped' ? 'start' : 'stop'}`, { method: 'POST' }); }
+      try {
+        if (s.status === 'stopped') {
+          await api('/api/captioner/start', { method: 'POST', body: { hf_key: (await getApiKeys()).hf_key || null } });
+        } else {
+          await api('/api/captioner/stop', { method: 'POST' });
+        }
+      }
       catch (e) { toast(e.message, 'error'); }
       refreshCaptioner();
     };

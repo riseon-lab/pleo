@@ -15,7 +15,7 @@ export async function getApiKeys() {
     const { blob } = await api('/api/settings/keys');
     keysCache = blob ? await decryptJSON(blob) : {};
   } catch {
-    keysCache = {};
+    return {}; // Retry on the next read after a temporary fetch or decryption failure.
   }
   return keysCache;
 }
@@ -31,8 +31,9 @@ export async function render(root) {
     class: 'btn', onclick: async () => {
       saveKeys.disabled = true;
       try {
-        keysCache = { hf_key: hf.value.trim(), civitai_key: civ.value.trim() };
-        await api('/api/settings/keys', { method: 'POST', body: { blob: await encryptJSON(keysCache) } });
+        const updated = { hf_key: hf.value.trim(), civitai_key: civ.value.trim() };
+        await api('/api/settings/keys', { method: 'POST', body: { blob: await encryptJSON(updated) } });
+        keysCache = updated;
         toast('Keys saved (encrypted with your login key)', 'success');
       } catch (e) { toast(e.message, 'error'); }
       saveKeys.disabled = false;

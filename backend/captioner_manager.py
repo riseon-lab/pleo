@@ -5,7 +5,7 @@ import base64
 import shutil
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 from . import config, events, proc
 from .auth import AUTHED
@@ -50,7 +50,7 @@ def get_status():
 
 
 @router.post("/start")
-async def start():
+async def start(hf_key: str | None = Body(default=None, embed=True)):
     async with _lock:
         if _state["status"] in ("ready", "busy"):
             return status()
@@ -62,7 +62,7 @@ async def start():
         _state["status"] = "starting"
         _state["proc"] = proc.spawn("captioner.py", {
             "component": comp, "mock": config.MOCK, "hf_home": str(config.HF_CACHE_DIR),
-        }, PORT, python)
+        }, PORT, python, hf_key)
         _publish()
         try:
             await proc.wait_health(_state["proc"], PORT)

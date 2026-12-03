@@ -253,6 +253,7 @@ function newJobCard(trainable, datasets, meta) {
       try {
         const keys = await getApiKeys();
         const body = {
+          hf_key: keys.hf_key || null,
           name: name.value, dataset_id: dsSel.value, base_model: modelSel.value,
           trigger_word: trigger.value,
           steps: +steps.value,
@@ -267,7 +268,6 @@ function newJobCard(trainable, datasets, meta) {
         };
         if (pushToggle.checked && pushRepo.value.trim()) {
           body.hf_push = { repo_id: pushRepo.value.trim(), private: true };
-          body.hf_key = keys.hf_key || null;
         }
         await api('/api/training/jobs', { method: 'POST', body });
         toast('Training started', 'success');

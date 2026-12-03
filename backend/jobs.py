@@ -38,6 +38,7 @@ class LoraRef(BaseModel):
 
 class GenerateBody(BaseModel):
     model_id: str
+    hf_key: Optional[str] = None
     prompt: str = Field(..., max_length=8000)
     negative_prompt: str = Field("", max_length=8000)
     steps: int = Field(..., ge=1, le=200)
@@ -180,6 +181,7 @@ async def submit(body: GenerateBody):
     job = {
         "id": new_id(),
         "model_id": body.model_id,
+        "hf_key": body.hf_key,
         "status": "queued",
         "created": time.time(),
         "prompt": body.prompt,
@@ -237,7 +239,7 @@ async def _worker() -> None:
         model = get_model(job["model_id"])
         last_model = model
         try:
-            await runner_manager.start_runner(job["model_id"])
+            await runner_manager.start_runner(job["model_id"], job.pop("hf_key", None))
             if job.get("cancel_requested"):
                 job["status"] = "cancelled"
                 _finish(job)
@@ -343,6 +345,7 @@ async def _worker() -> None:
 
 def _finish(job: dict) -> None:
     global _current
+    job.pop("hf_key", None)
     job.pop("ref_bytes", None)
     job.pop("video_bytes", None)
     job.pop("progress", None)

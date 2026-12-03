@@ -117,7 +117,7 @@ def _download_worker(model: dict, token: str | None) -> None:
         events.publish({"type": "model_download", "model_id": model_id, "status": "error", "detail": str(e)[:300]})
 
 
-def _poll_progress(model: dict) -> None:
+def _poll_progress(model: dict, token: str | None) -> None:
     """Rough progress: watch on-disk size vs. total repo size."""
     import time
     model_id = model["id"]
@@ -126,7 +126,7 @@ def _poll_progress(model: dict) -> None:
         from huggingface_hub import HfApi
         total = 0
         for source in _sources(model):
-            info = HfApi().model_info(source["repo_id"], revision=source.get("revision"), files_metadata=True)
+            info = HfApi(token=token).model_info(source["repo_id"], revision=source.get("revision"), files_metadata=True)
             total += sum(f.size or 0 for f in info.siblings if _wanted(source, f.rfilename))
         total = total or None
     except Exception:
@@ -164,15 +164,15 @@ def download_weights(model_id: str, body: DownloadBody):
             raise HTTPException(409, "Download already in progress")
         _downloads[model_id] = {"status": "downloading", "progress": 0, "detail": ""}
     threading.Thread(target=_download_worker, args=(model, body.hf_key), daemon=True).start()
-    threading.Thread(target=_poll_progress, args=(model,), daemon=True).start()
+    threading.Thread(target=_poll_progress, args=(model, body.hf_key), daemon=True).start()
     return {"ok": True}
 
 
 @router.post("/{model_id}/launch")
-async def launch(model_id: str):
+async def launch(model_id: str, body: DownloadBody | None = None):
     get_model(model_id)
     try:
-        await runner_manager.start_runner(model_id)
+        await runner_manager.start_runner(model_id, body.hf_key if body else None)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
     return runner_manager.runner_status()

@@ -394,7 +394,7 @@ async def _start_job(job: dict, hf_key: Optional[str]) -> None:
             "dataset_dir": str(snapshot),
             "base_model": model,
         }
-        p = proc.spawn("trainer.py", cfg, PORT, python)
+        p = proc.spawn("trainer.py", cfg, PORT, python, hf_key)
         try:
             await proc.wait_health(p, PORT)
             async with httpx.AsyncClient(timeout=30) as client:

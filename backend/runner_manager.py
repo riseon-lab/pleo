@@ -59,7 +59,7 @@ def _load_error(response: httpx.Response) -> str:
     return str(detail or response.text.strip() or f"HTTP {response.status_code}")
 
 
-async def start_runner(model_id: str) -> None:
+async def start_runner(model_id: str, hf_key: Optional[str] = None) -> None:
     """Spawn (if needed) and load the model. Serialized behind _lock."""
     async with _lock:
         model = get_model(model_id)
@@ -89,7 +89,7 @@ async def start_runner(model_id: str) -> None:
         _state["proc"] = subprocess.Popen(
             [python, str(config.ROOT / "runners" / "runner.py"),
              "--port", str(_state["port"]), "--config", str(runner_cfg)],
-            cwd=str(config.ROOT), env=runner_env(),
+            cwd=str(config.ROOT), env=runner_env(hf_key),
         )
         _publish_status()
         try:

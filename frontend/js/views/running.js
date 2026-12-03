@@ -1,4 +1,5 @@
 // Running view: generation controls, live step viewer, queue, lightbox.
+import { getApiKeys } from './settings.js';
 import { api, apiBlob, onEvent } from '../api.js';
 import { encryptBytes, encryptJSON } from '../crypto.js';
 import { getParams, saveParams, getLoraStack, saveLoraStack, getUI, saveUI, getStudioLooks, saveStudioLooks } from '../state.js';
@@ -879,6 +880,7 @@ export async function render(root) {
         const guide = isDriven ? drivingFile : refFile;
         showMedia(guide.url, guide.mime, videoSize.width, videoSize.height);
       }
+      body.hf_key = (await getApiKeys()).hf_key || null;
       const res = await api('/api/generate', { method: 'POST', body });
       toast(res.position > 1 ? `Queued (position ${res.position})` : `${isVideo ? 'Video generation' : 'Generation'} started`);
       if (res.position <= 1) viewer.scrollIntoView({

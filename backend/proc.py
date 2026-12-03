@@ -23,7 +23,7 @@ def pick_python(component_id: str) -> str:
     return str(python_path(component_id))
 
 
-def runner_env() -> dict:
+def runner_env(hf_key: Optional[str] = None) -> dict:
     """Env for runner subprocesses (inherited by anything they spawn).
 
     Unbuffered + faulthandler so a native crash leaves a traceback instead of
@@ -36,16 +36,19 @@ def runner_env() -> dict:
     env.setdefault("PYTORCH_ALLOC_CONF", env.pop("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True"))
     env.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
     env.setdefault("HF_HUB_DISABLE_XET", "1")
+    if hf_key:
+        env["HF_TOKEN"] = hf_key
     return env
 
 
-def spawn(script_name: str, cfg: dict, port: int, python: str) -> subprocess.Popen:
+def spawn(script_name: str, cfg: dict, port: int, python: str,
+          hf_key: Optional[str] = None) -> subprocess.Popen:
     cfg_path = config.TMP_DIR / f"{script_name.replace('.py', '')}-{port}.json"
     cfg_path.write_text(json.dumps(cfg))
     return subprocess.Popen(
         [python, str(config.ROOT / "runners" / script_name),
          "--port", str(port), "--config", str(cfg_path)],
-        cwd=str(config.ROOT), env=runner_env(),
+        cwd=str(config.ROOT), env=runner_env(hf_key),
     )
 
 

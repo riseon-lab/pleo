@@ -87,7 +87,7 @@ export async function render(root) {
   async function launch(m) {
     try {
       toast(`Launching ${m.name}… (first launch loads/downloads the model)`);
-      await api(`/api/models/${m.id}/launch`, { method: 'POST' });
+      await api(`/api/models/${m.id}/launch`, { method: 'POST', body: { hf_key: (await getApiKeys()).hf_key || null } });
       toast(`${m.name} is ready`, 'success');
       refresh();
     } catch (e) { toast(e.message, 'error'); refresh(); }
