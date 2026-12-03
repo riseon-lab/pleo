@@ -41,8 +41,13 @@ def real_load():
     from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
     repo = CONFIG["component"]["repo_id"]
     dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+    # Hub kernels are optional. Use native layers so captioning does not
+    # depend on kernel registry lookups after the weights have loaded.
+    # Older supported Transformers versions lack this loader option.
+    kernel_options = ({"use_kernels": False}
+                      if hasattr(Qwen2_5_VLForConditionalGeneration, "set_use_kernels") else {})
     STATE["model"] = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-        repo, torch_dtype=dtype, device_map="auto")
+        repo, torch_dtype=dtype, device_map="auto", **kernel_options)
     STATE["processor"] = AutoProcessor.from_pretrained(repo)
     STATE["loaded"] = True
 
