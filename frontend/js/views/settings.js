@@ -14,19 +14,20 @@ export async function getApiKeys() {
   try {
     const { blob } = await api('/api/settings/keys');
     keysCache = blob ? await decryptJSON(blob) : {};
-  } catch {
-    return {}; // Retry on the next read after a temporary fetch or decryption failure.
+  } catch (e) {
+    throw new Error('Could not read saved API keys. Open Settings and retry.', { cause: e });
   }
   return keysCache;
 }
 
 export async function render(root) {
   const [status, modStatus, keys] = await Promise.all([
-    api('/api/settings/status'), api('/api/settings/moderation'), getApiKeys()]);
+    api('/api/settings/status'), api('/api/settings/moderation'), getApiKeys().catch(() => null)]);
 
   // ---- API keys ----
-  const hf = h('input', { type: 'password', placeholder: 'hf_…', value: keys.hf_key || '', autocomplete: 'off' });
-  const civ = h('input', { type: 'password', placeholder: 'Civitai API key', value: keys.civitai_key || '', autocomplete: 'off' });
+  const readWarning = keys === null ? h('p', { role: 'alert' }, 'Saved keys could not be read. Reload to retry, or enter both credentials to replace them.') : null;
+  const hf = h('input', { type: 'password', placeholder: 'hf_…', value: keys?.hf_key || '', autocomplete: 'off' });
+  const civ = h('input', { type: 'password', placeholder: 'Civitai API key', value: keys?.civitai_key || '', autocomplete: 'off' });
   const saveKeys = h('button', {
     class: 'btn', onclick: async () => {
       saveKeys.disabled = true;
@@ -34,6 +35,7 @@ export async function render(root) {
         const updated = { hf_key: hf.value.trim(), civitai_key: civ.value.trim() };
         await api('/api/settings/keys', { method: 'POST', body: { blob: await encryptJSON(updated) } });
         keysCache = updated;
+        readWarning?.remove();
         toast('Keys saved (encrypted with your login key)', 'success');
       } catch (e) { toast(e.message, 'error'); }
       saveKeys.disabled = false;
@@ -103,6 +105,7 @@ export async function render(root) {
 
     h('div', { class: 'card' },
       h('h3', {}, 'API credentials'),
+      readWarning,
       h('p', { class: 'muted' }, 'Stored encrypted with your browser-derived key. The server only holds ciphertext; keys are sent transiently when a download needs them.'),
       h('label', { class: 'field' }, h('span', {}, 'Hugging Face token'), hf),
       h('label', { class: 'field' }, h('span', {}, 'Civitai API key'), civ),

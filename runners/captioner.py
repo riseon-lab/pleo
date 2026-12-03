@@ -7,6 +7,7 @@ import argparse
 import base64
 import hashlib
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -73,6 +74,23 @@ def real_caption(image_bytes: bytes, hint: str) -> str:
     return processor.decode(trimmed, skip_special_tokens=True)
 
 
+def error_detail(error):
+    # A kernel publisher check can wrap the Hub's 429 in a generic ValueError.
+    cause = error
+    seen = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        response = getattr(cause, "response", None)
+        if getattr(response, "status_code", None) == 429:
+            match = re.search(r"retry after (\d+) seconds", str(cause), re.I)
+            delay = response.headers.get("retry-after", "")
+            seconds = delay if delay.isdecimal() else match.group(1) if match else None
+            return "Hugging Face rate limit reached. " + (
+                f"Retry in {seconds} seconds." if seconds else "Try again after the quota resets.")
+        cause = cause.__cause__ or cause.__context__
+    return f"{type(error).__name__}: {str(error)[:400]}"
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -122,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             print(f"[captioner] ERROR on {self.path}: {e}\n{traceback.format_exc()}", flush=True)
             try:
-                self._json(500, {"error": f"{type(e).__name__}: {str(e)[:400]}"})
+                self._json(500, {"error": error_detail(e)})
             except Exception:
                 pass
 

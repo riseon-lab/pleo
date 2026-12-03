@@ -93,9 +93,9 @@ async function renderDetail(body, dsId, offs) {
     const settled = s.status === 'stopped' || s.status === 'ready' || s.status === 'busy';
     capStatus.textContent = `${s.status}${mockEnv ? '' : ` · env ${s.env}`}`;
     capStatus.className = `badge ${s.status === 'ready' ? 'ok' : s.status === 'stopped' ? '' : 'busy'}`;
-    capDetail.textContent = s.env === 'installing' || s.env === 'creating'
+    capDetail.textContent = s.error || (s.env === 'installing' || s.env === 'creating' || s.env === 'error'
       ? (s.env_detail || 'Installing environment…')
-      : `${s.model}${s.weights === 'downloaded' ? ` · weights ${fmtBytes(s.weights_bytes)} on disk` : mockEnv ? '' : ' · weights download on first start'}`;
+      : `${s.model}${s.weights === 'downloaded' ? ` · weights ${fmtBytes(s.weights_bytes)} on disk` : mockEnv ? '' : ' · weights download on first start'}`);
 
     // Env creation (real mode only)
     envBtn.hidden = mockEnv || envReady;
@@ -254,7 +254,11 @@ async function renderDetail(body, dsId, offs) {
     if (ev.type === 'autocaption' && ev.dataset_id === dsId) {
       if (ev.status === 'running') capProgress.textContent = `${ev.done}/${ev.total}`;
       if (ev.status === 'done') { capProgress.textContent = ''; toast('Auto-captioning finished', 'success'); rerender(body, offs); }
-      if (ev.status === 'error') toast(`Captioning failed: ${ev.detail}`, 'error');
+      if (ev.status === 'error' || ev.status === 'cancelled') {
+        const message = ev.status === 'cancelled' ? 'Auto-captioning cancelled' : `Captioning failed on ${ev.file}: ${ev.detail}`;
+        toast(message, ev.status === 'error' ? 'error' : 'info');
+        rerender(body, offs);
+      }
     }
     if (ev.type === 'dataset_pull' && ev.dataset_id === dsId) {
       if (ev.status === 'done') { toast(`Pulled ${ev.copied} images`, 'success'); rerender(body, offs); }

@@ -113,13 +113,13 @@ check("Wan Animate and VACE metadata", animate_model and animate_model["kind"] =
       animate_model["defaults"]["steps"] == 10 and animate_model["video"]["output_fps"] == 24 and
       vace_model and vace_model["kind"] == "video2video" and vace_model["video"]["max_frames"] == 81 and
       vace_model["video"]["output_fps"] == 16, str((animate_model, vace_model)))
-from backend import models_api, runner_manager
+from backend import models_api, proc, runner_manager
 from backend.models_api import _sources, _wanted
 from backend.registry import get_model
 from runners import runner as model_runner
 load_failure = httpx.Response(500, json={"error": "incompatible Wan checkpoint"})
 check("runner load failure preserves model error",
-      runner_manager._load_error(load_failure) == "incompatible Wan checkpoint")
+      proc.response_error(load_failure) == "incompatible Wan checkpoint")
 
 import huggingface_hub
 verify_dir = data_dir / "checksum-repair-test"

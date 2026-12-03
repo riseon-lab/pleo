@@ -18,7 +18,7 @@ import httpx
 
 from . import config, events
 from .envmgr import env_status, python_path
-from .proc import runner_env
+from .proc import response_error, runner_env
 from .registry import get_model
 
 _state: dict = {
@@ -49,14 +49,6 @@ def _publish_status() -> None:
 
 def _base_url() -> str:
     return f"http://127.0.0.1:{_state['port']}"
-
-
-def _load_error(response: httpx.Response) -> str:
-    try:
-        detail = response.json().get("error")
-    except (ValueError, AttributeError):
-        detail = None
-    return str(detail or response.text.strip() or f"HTTP {response.status_code}")
 
 
 async def start_runner(model_id: str, hf_key: Optional[str] = None) -> None:
@@ -99,7 +91,7 @@ async def start_runner(model_id: str, hf_key: Optional[str] = None) -> None:
             async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=None)) as client:
                 r = await client.post(f"{_base_url()}/load")
                 if not r.is_success:
-                    raise RuntimeError(f"{model['name']} failed to load: {_load_error(r)}")
+                    raise RuntimeError(f"{model['name']} failed to load: {response_error(r)}")
             _state["status"] = "ready"
             _publish_status()
         except Exception:

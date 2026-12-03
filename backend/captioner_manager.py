@@ -15,13 +15,14 @@ from .registry import get_component
 router = APIRouter(prefix="/api/captioner", tags=["captioner"], dependencies=[AUTHED])
 
 PORT = int(__import__("os").environ.get("PLEO_CAPTIONER_PORT", "8802"))
-_state: dict = {"proc": None, "status": "stopped"}  # stopped|starting|loading|ready|busy
+_state: dict = {"proc": None, "status": "stopped", "error": None}  # stopped|starting|loading|ready|busy
 _lock = asyncio.Lock()
 
 
 def status() -> dict:
     p = _state["proc"]
     if _state["status"] != "stopped" and p is not None and p.poll() is not None:
+        _state["error"] = f"Captioner exited unexpectedly (exit code {p.returncode})."
         _state["status"] = "stopped"
         _state["proc"] = None
     comp = get_component("captioner")
@@ -32,6 +33,7 @@ def status() -> dict:
         weights_bytes = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
     return {
         "status": _state["status"],
+        "error": _state["error"],
         "model": comp["repo_id"],
         "env": env["status"],
         "env_detail": env["detail"],
@@ -60,23 +62,27 @@ async def start(hf_key: str | None = Body(default=None, embed=True)):
         except RuntimeError as e:
             raise HTTPException(409, str(e))
         _state["status"] = "starting"
-        _state["proc"] = proc.spawn("captioner.py", {
-            "component": comp, "mock": config.MOCK, "hf_home": str(config.HF_CACHE_DIR),
-        }, PORT, python, hf_key)
-        _publish()
+        _state["error"] = None
         try:
+            _state["proc"] = proc.spawn("captioner.py", {
+                "component": comp, "mock": config.MOCK, "hf_home": str(config.HF_CACHE_DIR),
+            }, PORT, python, hf_key)
+            _publish()
             await proc.wait_health(_state["proc"], PORT)
             _state["status"] = "loading"
             _publish()
             async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=None)) as client:
-                (await client.post(f"http://127.0.0.1:{PORT}/load")).raise_for_status()
+                response = await client.post(f"http://127.0.0.1:{PORT}/load")
+                if not response.is_success:
+                    raise RuntimeError(proc.response_error(response))
             _state["status"] = "ready"
         except Exception as e:
             await proc.stop(_state["proc"], PORT)
             _state["proc"] = None
             _state["status"] = "stopped"
+            _state["error"] = f"Captioner failed to start: {str(e) or type(e).__name__}"
             _publish()
-            raise HTTPException(502, f"Captioner failed to start: {e}")
+            raise HTTPException(502, _state["error"]) from e
     _publish()
     return status()
 

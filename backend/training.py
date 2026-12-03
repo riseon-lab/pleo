@@ -398,7 +398,9 @@ async def _start_job(job: dict, hf_key: Optional[str]) -> None:
         try:
             await proc.wait_health(p, PORT)
             async with httpx.AsyncClient(timeout=30) as client:
-                (await client.post(f"http://127.0.0.1:{PORT}/start")).raise_for_status()
+                response = await client.post(f"http://127.0.0.1:{PORT}/start")
+                if not response.is_success:
+                    raise RuntimeError(proc.response_error(response))
         except Exception as e:
             await proc.stop(p, PORT)
             _update_job(job["id"], {"status": "error", "error": f"trainer failed to start: {e}"})

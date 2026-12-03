@@ -23,6 +23,14 @@ def pick_python(component_id: str) -> str:
     return str(python_path(component_id))
 
 
+def response_error(response: httpx.Response) -> str:
+    try:
+        detail = response.json().get("error")
+    except (ValueError, AttributeError):
+        detail = None
+    return str(detail or response.text.strip() or f"HTTP {response.status_code}")[:800]
+
+
 def runner_env(hf_key: Optional[str] = None) -> dict:
     """Env for runner subprocesses (inherited by anything they spawn).
 

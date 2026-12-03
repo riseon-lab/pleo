@@ -238,23 +238,23 @@ async def _autocaption_worker(ds_id: str, meta: dict, items: list[dict], task: d
     try:
         for i, item in enumerate(items):
             if task["cancel"]:
-                break
+                events.publish({"type": "autocaption", "dataset_id": ds_id, "status": "cancelled"})
+                return
             p = _image_path(ds_id, item["file"])
-            try:
-                caption = await captioner_manager.caption_image(p.read_bytes())
-            except Exception as e:
-                events.publish({"type": "autocaption", "dataset_id": ds_id, "status": "error",
-                                "file": item["file"], "detail": str(e)[:300]})
-                break
+            caption = await captioner_manager.caption_image(p.read_bytes())
             if trigger and trigger.lower() not in caption.lower():
                 caption = f"{trigger}, {caption}"
             p.with_suffix(".txt").write_text(caption)
             task["progress"] = {"done": i + 1, "total": len(items)}
             events.publish({"type": "autocaption", "dataset_id": ds_id, "status": "running",
                             "done": i + 1, "total": len(items), "file": item["file"], "caption": caption})
+    except Exception as e:
+        events.publish({"type": "autocaption", "dataset_id": ds_id, "status": "error",
+                        "file": item["file"], "detail": str(e)[:400] or type(e).__name__})
+    else:
+        events.publish({"type": "autocaption", "dataset_id": ds_id, "status": "done"})
     finally:
         _autocaption_tasks.pop(ds_id, None)
-        events.publish({"type": "autocaption", "dataset_id": ds_id, "status": "done"})
 
 
 @router.post("/{ds_id}/autocaption/cancel")

@@ -27,10 +27,10 @@ export function fmtBytes(n) {
   return `${n.toFixed(n >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-export function toast(message, kind = 'info', ms = 3500) {
+export function toast(message, kind = 'info', ms = kind === 'error' ? 9000 : 3500) {
   let host = document.getElementById('toasts');
   if (!host) { host = h('div', { id: 'toasts' }); document.body.append(host); }
-  const t = h('div', { class: `toast toast-${kind}` }, message);
+  const t = h('div', { class: `toast toast-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, message);
   host.append(t);
   setTimeout(() => { t.classList.add('gone'); setTimeout(() => t.remove(), 300); }, ms);
 }
