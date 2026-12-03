@@ -5,7 +5,7 @@
 # The deps below cover the common ai-toolkit requirements; the Training page
 # installer also installs the pinned toolkit's requirements into this venv.
 diffusers>=0.36.0
-transformers>=4.51.0
+-r trainer-transformers.txt
 accelerate>=1.2.0
 safetensors>=0.4.5
 peft>=0.14.0

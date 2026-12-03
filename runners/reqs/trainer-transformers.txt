@@ -1,0 +1,3 @@
+# Match ai-toolkit's pinned Transformers and its import-time LayerRepository API.
+transformers==5.5.3
+kernels==0.12.0

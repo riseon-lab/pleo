@@ -20,6 +20,7 @@ class _FailedPip:
 
 
 calls = []
+pip_calls = []
 original_dir = training.AI_TOOLKIT_DIR
 original_run = training.subprocess.run
 original_popen = training.subprocess.Popen
@@ -28,7 +29,7 @@ try:
         training.AI_TOOLKIT_DIR = Path(tmp)
         (training.AI_TOOLKIT_DIR / "run.py").touch()
         training.subprocess.run = lambda args, **_kwargs: calls.append(args) or _Result()
-        training.subprocess.Popen = lambda *_args, **_kwargs: _FailedPip()
+        training.subprocess.Popen = lambda args, **_kwargs: pip_calls.append(args) or _FailedPip()
         training._toolkit_worker()
 finally:
     training.AI_TOOLKIT_DIR = original_dir
@@ -40,4 +41,7 @@ assert calls[:2] == [
     ["git", "-C", str(Path(tmp)), "checkout", "--detach", training.AI_TOOLKIT_REF],
 ]
 assert training.AI_TOOLKIT_REF == "8cf43dd2cc1fe828884001aceeda044649d9abd0", "preserve the FLA/Python compatibility pin"
+compat = training.config.ROOT / "runners/reqs/trainer-transformers.txt"
+assert pip_calls[0][-4:] == ["-r", str(Path(tmp) / "requirements.txt"), "-r", str(compat)]
+assert f"-r {compat.name}" in compat.with_name("trainer.txt").read_text().splitlines()
 print("PASS  ai-toolkit installer checks out the compatible revision")

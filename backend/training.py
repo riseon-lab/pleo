@@ -120,7 +120,8 @@ def _toolkit_worker() -> None:
         _toolkit.update(status="installing", detail="pip install -r requirements.txt (this takes a few minutes)")
         pub()
         proc = subprocess.Popen([py, "-m", "pip", "install", "-r",
-                                 str(AI_TOOLKIT_DIR / "requirements.txt")],
+                                 str(AI_TOOLKIT_DIR / "requirements.txt"),
+                                 "-r", str(config.ROOT / "runners/reqs/trainer-transformers.txt")],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -130,6 +131,16 @@ def _toolkit_worker() -> None:
                 pub()
         if proc.wait() != 0:
             raise RuntimeError(f"pip install failed: {_toolkit['detail']}")
+
+        # Exercise the imports used by toolkit.train_tools before declaring the env ready.
+        _toolkit.update(detail="checking Transformers T5 and UMT5 imports")
+        pub()
+        chk_t5 = subprocess.run(
+            [py, "-c", "from transformers import T5Tokenizer, T5EncoderModel, UMT5EncoderModel"],
+            capture_output=True, text=True, timeout=180,
+        )
+        if chk_t5.returncode != 0:
+            raise RuntimeError(f"Trainer Transformers import failed: {chk_t5.stderr.strip()[-250:]}")
 
         # opencv-python needs libGL.so.1, which slim CUDA images don't have;
         # the headless build is API-identical and dependency-free.

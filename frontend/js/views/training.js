@@ -94,9 +94,9 @@ function trainerEnvCard() {
 
   card.applyToolkit = (t) => {
     const busy = t.status === 'cloning' || t.status === 'installing';
-    tkStatus.textContent = t.present || t.status === 'ready' ? 'ai-toolkit ready'
-      : busy ? `ai-toolkit ${t.status}…` : t.status === 'error' ? 'ai-toolkit error' : 'ai-toolkit missing';
-    tkStatus.className = `badge ${t.status === 'ready' || t.present ? 'ok' : busy ? 'busy' : t.status === 'error' ? 'err' : 'warn'}`;
+    tkStatus.textContent = busy ? `ai-toolkit ${t.status}…` : t.status === 'error' ? 'ai-toolkit error'
+      : t.present || t.status === 'ready' ? 'ai-toolkit ready' : 'ai-toolkit missing';
+    tkStatus.className = `badge ${busy ? 'busy' : t.status === 'error' ? 'err' : t.status === 'ready' || t.present ? 'ok' : 'warn'}`;
     tkBtn.textContent = busy ? 'Installing…'
       : t.status === 'error' ? 'Retry install'
       : t.present ? 'Update ai-toolkit' : 'Install ai-toolkit';

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import torch
 from diffusers import QwenImage21Pipeline, QwenImage21Transformer2DModel
 from safetensors.torch import save_file
+from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runners.runner import _qwen21_lora_weights
@@ -20,12 +21,23 @@ class Processor:
 
 
 torch.manual_seed(42)
+# Exercise the real Transformers loader used for the pipeline's text encoder.
+# Local miniature weights keep this check independent of the Hub and a GPU.
+config = Qwen3VLConfig(
+    text_config=dict(vocab_size=32, hidden_size=16, intermediate_size=32, head_dim=8,
+                     num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2),
+    vision_config=dict(depth=1, hidden_size=16, intermediate_size=32, num_heads=2,
+                       out_hidden_size=16, num_position_embeddings=16, deepstack_visual_indexes=[]),
+)
+with tempfile.TemporaryDirectory() as encoder_dir:
+    Qwen3VLForConditionalGeneration(config).save_pretrained(encoder_dir)
+    encoder = Qwen3VLForConditionalGeneration.from_pretrained(encoder_dir)
 transformer = QwenImage21Transformer2DModel(
     in_channels=4, out_channels=4, num_layers=1, num_attention_heads=1,
     attention_head_dim=8, context_in_dim=8, mlp_ratio=2, axes_dims_rope=(2, 2, 4))
 vae = torch.nn.Linear(1, 1)
 vae.config = SimpleNamespace(z_dim=64)
-pipe = QwenImage21Pipeline(scheduler=None, vae=vae, text_encoder=torch.nn.Linear(1, 1),
+pipe = QwenImage21Pipeline(scheduler=None, vae=vae, text_encoder=encoder,
                            processor=Processor(), transformer=transformer)
 down, up = torch.randn(2, 8), torch.randn(32, 2)
 prefix = "diffusion_model.transformer_blocks.0."
