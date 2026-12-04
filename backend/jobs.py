@@ -38,6 +38,7 @@ class LoraRef(BaseModel):
 
 class GenerateBody(BaseModel):
     model_id: str
+    dataset_shot: bool = False
     hf_key: Optional[str] = None
     prompt: str = Field(..., max_length=8000)
     negative_prompt: str = Field("", max_length=8000)
@@ -58,7 +59,7 @@ class GenerateBody(BaseModel):
 def _public_job(job: dict) -> dict:
     return {k: job[k] for k in
             ("id", "model_id", "status", "created", "prompt", "steps", "width", "height", "seed",
-             "error", "result_id", "asset_id", "mime", "video_tier", "video_aspect", "num_frames", "fps", "progress")
+             "error", "result_id", "dataset_shot", "asset_id", "mime", "video_tier", "video_aspect", "num_frames", "fps", "progress")
             if k in job}
 
 
@@ -181,6 +182,7 @@ async def submit(body: GenerateBody):
     job = {
         "id": new_id(),
         "model_id": body.model_id,
+        "dataset_shot": body.dataset_shot,
         "hf_key": body.hf_key,
         "status": "queued",
         "created": time.time(),
@@ -397,6 +399,16 @@ def get_queue():
         "queued": [_public_job(j) for j in _queue],
         "history": [_public_job(j) for j in _history[:20]],
     }
+
+
+@router.get("/jobs/{job_id}/status", dependencies=[AUTHED])
+def job_status(job_id: str):
+    for job in [_current, *_queue, *_history]:
+        if job and job["id"] == job_id:
+            return {key: job[key] for key in ("status", "error", "result_id") if key in job} | {
+                "progress": {k: v for k, v in job.get("progress", {}).items() if k in ("step", "total")}
+            }
+    raise HTTPException(404, "Job is no longer in queue history")
 
 
 @router.post("/jobs/{job_id}/cancel", dependencies=[AUTHED])

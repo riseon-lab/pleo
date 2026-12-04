@@ -1,0 +1,50 @@
+"""Generated dataset imports publish once, with trainer-compatible captions."""
+import io
+import json
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend import auth, datasets
+
+app = FastAPI()
+app.include_router(datasets.router)
+app.dependency_overrides[auth.require_auth] = lambda: None
+client = TestClient(app)
+buf = io.BytesIO()
+Image.new("RGB", (64, 96)).save(buf, format="PNG")
+png = buf.getvalue()
+shot = dict(number=2, job_id="job2", model_id="qwen-image-2.1", prompt="Headshot. Preserve identity.",
+            caption="Headshot.", title="Left 45°", width=64, height=96, seed=42, steps=40, cfg=1)
+manifest = dict(name="Test character", reference="sheet.png", shots=[shot])
+with tempfile.TemporaryDirectory() as tmp, patch.object(datasets, "DATASETS_DIR", Path(tmp)), \
+        patch.object(datasets.moderation, "is_enabled", return_value=False):
+    url = "/api/datasets/generated/" + str(uuid4())
+
+    def save(content=png):
+        return client.post(url, data={"manifest": json.dumps(manifest)},
+                           files=[("image", ("out.png", content, "image/png"))])
+
+    assert save(b"bad").status_code == 400
+    assert not client.get("/api/datasets").json()["datasets"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: save(), range(2)))
+    assert all(r.status_code == 200 for r in responses), [r.text for r in responses]
+    ds_id = responses[0].json()["id"]
+    assert save().json()["id"] == ds_id
+    assert len(client.get("/api/datasets").json()["datasets"]) == 1
+    ds = client.get("/api/datasets/" + ds_id).json()
+    assert ds["count"] == ds["captioned"] == 1
+    item, = ds["items"]
+    assert item["file"] == "shot-02.png" and item["caption"] == shot["caption"]
+    assert item["generation"]["seed"] == 42 and item["generation"]["prompt"] == shot["prompt"]
+    assert client.get(f'/api/datasets/{ds_id}/images/{item["file"]}').content == png
+print("PASS atomic import, concurrent retries, image bytes, captions, generation metadata")

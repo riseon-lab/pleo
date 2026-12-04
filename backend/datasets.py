@@ -6,14 +6,20 @@ the pod volume — the trainer needs raw pixels and never holds the user's key.
 The UI states this tradeoff explicitly instead of pretending otherwise.
 """
 import asyncio
+import io
+import re
 import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.datastructures import UploadFile
+from PIL import Image, UnidentifiedImageError
 
 from . import captioner_manager, config, events, moderation
 from .auth import AUTHED
@@ -63,6 +69,7 @@ def _items(ds_id: str) -> list[dict]:
             "file": f.name,
             "size": f.stat().st_size,
             "caption": cap.read_text() if cap.exists() else "",
+            **({"generation": read_json(f.with_suffix(".json"))} if f.with_suffix(".json").exists() else {}),
         })
     return out
 
@@ -99,6 +106,8 @@ def list_datasets():
     DATASETS_DIR.mkdir(parents=True, exist_ok=True)
     out = []
     for d in sorted(DATASETS_DIR.iterdir()):
+        if d.name.startswith("."):
+            continue
         meta = read_json(d / "meta.json")
         if meta:
             out.append(_summary(meta))
@@ -113,6 +122,72 @@ def create_dataset(body: CreateBody):
     meta = {"id": ds_id, "name": body.name.strip(), "created": time.time(), "trigger_word": ""}
     atomic_write_json(d / "meta.json", meta)
     return _summary(meta)
+
+
+class GeneratedShot(BaseModel):
+    number: int = Field(ge=1, le=20)
+    title: str = Field(max_length=120)
+    job_id: str = Field(min_length=1, max_length=100)
+    model_id: str = Field(max_length=120)
+    prompt: str = Field(max_length=8000)
+    caption: str = Field(min_length=1, max_length=4000)
+    width: int = Field(ge=64, le=2048)
+    height: int = Field(ge=64, le=2048)
+    steps: int
+    cfg: float
+    seed: int
+
+
+class GeneratedDataset(CreateBody):
+    reference: str = Field(max_length=300)
+    shots: list[GeneratedShot] = Field(min_length=1, max_length=20)
+
+
+@router.post("/generated/{batch_id}")
+async def save_generated(batch_id: UUID, request: Request):
+    ds_id = f"character-{batch_id}"
+    dest = ds_dir(ds_id)
+    DATASETS_DIR.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        return _summary(_meta(ds_id))
+    async with request.form(max_files=20, max_fields=1) as form:
+        try:
+            batch = GeneratedDataset.model_validate_json(form.get("manifest", ""))
+        except (ValidationError, TypeError):
+            raise HTTPException(400, "Invalid shot manifest")
+        files = form.getlist("image")
+        if (len(files) != len(batch.shots) or len({s.number for s in batch.shots}) != len(files)
+                or len({s.job_id for s in batch.shots}) != len(files)):
+            raise HTTPException(400, "Expected one unique output per selected shot")
+        with tempfile.TemporaryDirectory(dir=DATASETS_DIR, prefix=".import-") as temp:
+            stage = Path(temp) / ds_id
+            images = stage / "images"
+            images.mkdir(parents=True)
+            for shot, upload in zip(batch.shots, files):
+                if not isinstance(upload, UploadFile) or not upload.size or upload.size > MAX_IMAGE_BYTES:
+                    raise HTTPException(400, "Invalid output image size")
+                data = await upload.read()
+                try:
+                    with Image.open(io.BytesIO(data)) as image:
+                        if image.format != "PNG" or image.size != (shot.width, shot.height):
+                            raise HTTPException(400, "Output dimensions or format differ from the shot metadata")
+                        image.verify()
+                except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
+                    raise HTTPException(400, "Invalid output PNG")
+                await _check_image_moderation(data)
+                path = images / f"shot-{shot.number:02d}.png"
+                path.write_bytes(data)
+                path.with_suffix(".txt").write_text(shot.caption.strip())
+                atomic_write_json(path.with_suffix(".json"), shot.model_dump(exclude={"caption"}))
+            meta = {"id": ds_id, "name": batch.name.strip(), "created": time.time(),
+                    "trigger_word": "", "reference": batch.reference}
+            atomic_write_json(stage / "meta.json", meta)
+            try:
+                stage.rename(dest)
+            except OSError:
+                if not dest.is_dir():
+                    raise
+    return _summary(_meta(ds_id))
 
 
 @router.get("/{ds_id}")
@@ -138,6 +213,13 @@ def _image_path(ds_id: str, filename: str) -> Path:
     return p
 
 
+async def _check_image_moderation(body: bytes):
+    if moderation.is_enabled():
+        verdict = await asyncio.to_thread(moderation.check_image, body)
+        if not verdict["allowed"]:
+            raise HTTPException(422, "Image blocked by moderation")
+
+
 @router.post("/{ds_id}/images")
 async def upload_image(ds_id: str, request: Request):
     _meta(ds_id)
@@ -151,10 +233,7 @@ async def upload_image(ds_id: str, request: Request):
             raise HTTPException(413, "Image too large")
     if not body:
         raise HTTPException(400, "Empty body")
-    if moderation.is_enabled():
-        verdict = await asyncio.to_thread(moderation.check_image, body)
-        if not verdict["allowed"]:
-            raise HTTPException(422, "Image blocked by moderation")
+    await _check_image_moderation(body)
     p = _image_path(ds_id, name)
     if p.exists():  # avoid silent overwrite
         p = p.with_stem(f"{p.stem}-{new_id(4)}")
@@ -177,6 +256,7 @@ def delete_image(ds_id: str, filename: str):
         raise HTTPException(404, "No such image")
     p.unlink()
     p.with_suffix(".txt").unlink(missing_ok=True)
+    p.with_suffix(".json").unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -190,7 +270,7 @@ def set_caption(ds_id: str, body: CaptionBody):
 
 
 @router.put("/{ds_id}/trigger")
-def set_trigger(ds_id: str, body: TriggerBody):
+async def set_trigger(ds_id: str, body: TriggerBody):
     meta = _meta(ds_id)
     meta["trigger_word"] = body.trigger_word.strip()
     _save_meta(meta)
@@ -213,6 +293,52 @@ def apply_trigger(ds_id: str):
         p.write_text(f"{trigger}, {cap}" if cap else trigger)
         changed += 1
     return {"ok": True, "changed": changed}
+
+
+class CaptionTraits(BaseModel):
+    eye_colour: str = Field("", max_length=80)
+    hair: str = Field("", max_length=120)
+
+
+def _trait_tags(traits: dict) -> list[str]:
+    tags = []
+    for key, noun in (("eye_colour", "eyes"), ("hair", "hair")):
+        value = " ".join(traits.get(key, "").split()).strip(" ,.")
+        if value:
+            tags.append(value if re.search(rf"\b{noun}\b", value, re.I) else f"{value} {noun}")
+    return tags
+
+
+def _with_traits(caption: str, traits: dict) -> str:
+    missing = [tag for tag in _trait_tags(traits)
+               if not re.search(rf"(?<!\w){re.escape(tag)}(?!\w)", caption, re.I)]
+    return caption + ("\n" + ", ".join(missing) if missing else "")
+
+
+@router.put("/{ds_id}/caption-traits")
+async def apply_caption_traits(ds_id: str, body: CaptionTraits):
+    if ds_id in _autocaption_tasks:
+        raise HTTPException(409, "Wait for auto-captioning to finish before applying traits")
+    meta = _meta(ds_id)
+    previous = _trait_tags(meta.get("caption_traits", {}))
+    traits = body.model_dump()
+    changed = 0
+    for item in _items(ds_id):
+        caption = item["caption"].strip()
+        if not caption:
+            continue  # Leave uncaptioned images eligible for the auto-caption queue.
+        base, newline, tail = caption.rpartition("\n")
+        # Only replace a standalone line in the format appended by this feature.
+        managed_lines = [*previous, ", ".join(previous)]
+        if newline and tail in managed_lines:
+            caption = base
+        updated = _with_traits(caption, traits)
+        if updated != item["caption"].strip():
+            _image_path(ds_id, item["file"]).with_suffix(".txt").write_text(updated)
+            changed += 1
+    meta["caption_traits"] = traits
+    _save_meta(meta)
+    return {"changed": changed}
 
 
 # ---------------- auto-caption ----------------
@@ -244,6 +370,7 @@ async def _autocaption_worker(ds_id: str, meta: dict, items: list[dict], task: d
             caption = await captioner_manager.caption_image(p.read_bytes())
             if trigger and trigger.lower() not in caption.lower():
                 caption = f"{trigger}, {caption}"
+            caption = _with_traits(caption, meta.get("caption_traits", {}))
             p.with_suffix(".txt").write_text(caption)
             task["progress"] = {"done": i + 1, "total": len(items)}
             events.publish({"type": "autocaption", "dataset_id": ds_id, "status": "running",

@@ -6,6 +6,8 @@ import { decryptBytes } from '../crypto.js';
 import { h, clear, toast, modal, confirmModal, fmtBytes, spinner, lightbox } from '../ui.js';
 import { getApiKeys } from './settings.js';
 
+import { characterDatasetPanel } from './character-dataset.js';
+
 let openDatasetId = null;
 
 export async function render(root) {
@@ -64,6 +66,7 @@ async function renderList(body, offs) {
   body.append(
     h('div', { class: 'card', style: 'margin-bottom:18px' },
       h('div', { class: 'row gap' }, name, createBtn)),
+    characterDatasetPanel(id => { openDatasetId = id; rerender(body, offs); }),
     datasets.length ? grid : h('p', { class: 'muted' }, 'No datasets yet — create one to start.'));
 }
 
@@ -166,6 +169,20 @@ async function renderDetail(body, dsId, offs) {
     },
   }, 'Apply to captions');
 
+  const eyeColour = h('input', { type: 'text', maxlength: 80, placeholder: 'e.g. hazel', value: ds.caption_traits?.eye_colour || '' });
+  const hair = h('input', { type: 'text', maxlength: 120, placeholder: 'e.g. short curly brown hair', value: ds.caption_traits?.hair || '' });
+  const applyTraits = h('button', { class: 'btn small ghost', onclick: async () => {
+    applyTraits.disabled = true;
+    try {
+      const result = await api(`/api/datasets/${dsId}/caption-traits`, {
+        method: 'PUT', body: { eye_colour: eyeColour.value, hair: hair.value },
+      });
+      toast(`Traits saved · ${result.changed} captions updated`, 'success');
+      await rerender(body, offs);
+    } catch (e) { toast(e.message, 'error'); }
+    finally { applyTraits.disabled = false; }
+  } }, 'Apply character traits');
+
   // --- add images ---
   const fileInput = h('input', { type: 'file', accept: 'image/*', multiple: true, style: 'display:none', onchange: () => uploadFiles(fileInput.files) });
   const hfRepo = h('input', { type: 'text', placeholder: 'org/dataset-repo' });
@@ -239,7 +256,10 @@ async function renderDetail(body, dsId, offs) {
       capDetail,
       h('div', { class: 'row gap', style: 'margin-top:12px; flex-wrap:wrap' },
         h('span', { class: 'muted', style: 'min-width:90px' }, 'Trigger word'),
-        h('div', { style: 'width:200px' }, trigger), saveTrigger, applyTrigger)),
+        h('div', { style: 'width:200px' }, trigger), saveTrigger, applyTrigger),
+      h('p', { class: 'muted' }, 'Auto-caption describes visible clothing, pose, framing and light. Add consistent eye and hair details to existing and future captions here.'),
+      h('div', { class: 'row gap', style: 'flex-wrap:wrap' },
+        h('label', {}, 'Eye colour', eyeColour), h('label', {}, 'Hair', hair), applyTraits)),
     ds.items.length ? grid : h('p', { class: 'muted' }, 'No images yet — upload, import, or pull from Hugging Face.'));
 
   refreshCaptioner();
@@ -285,6 +305,11 @@ function dsTile(dsId, item, refresh) {
   return h('div', { class: 'card ds-item' },
     h('div', { class: 'ds-thumb', onclick: () => img.src && lightbox(img.src, { metaEl: h('span', {}, item.file) }) }, img),
     caption,
+    item.generation && h('details', {}, h('summary', {}, 'Shot details'),
+      h('p', {}, item.generation.title),
+      h('p', { class: 'muted' }, [item.generation.model_id, `${item.generation.width}×${item.generation.height}`,
+        `seed ${item.generation.seed}`, `${item.generation.steps} steps`, `CFG ${item.generation.cfg}`].join(' · ')),
+      h('p', {}, item.generation.prompt)),
     h('div', { class: 'row between', style: 'margin-top:6px' },
       h('span', { class: 'muted mono', style: 'font-size:11px' }, `${item.file} · ${fmtBytes(item.size)}`),
       h('button', {

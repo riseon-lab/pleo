@@ -25,7 +25,9 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
   const token = getToken();
   if (token) opts.headers['Authorization'] = `Bearer ${token}`;
   if (body !== undefined) {
-    if (body instanceof ArrayBuffer || body instanceof Uint8Array || body instanceof Blob) {
+    if (body instanceof FormData) {
+      opts.body = body;
+    } else if (body instanceof ArrayBuffer || body instanceof Uint8Array || body instanceof Blob) {
       opts.body = body;
       opts.headers['Content-Type'] = 'application/octet-stream';
     } else {

@@ -15,9 +15,14 @@ CONFIG: dict = {}
 STATE = {"loaded": False, "model": None, "processor": None, "lock": threading.Lock()}
 
 CAPTION_PROMPT = (
-    "Describe this image in one detailed sentence suitable as a training "
-    "caption: subject, appearance, clothing, pose, setting, lighting, style. "
-    "No preamble, no quotes."
+    "Inspect the image and silently answer these questions. "
+    "What is the subject doing, and what pose or expression is visible? "
+    "How is the subject framed and from what angle? "
+    "Which garments are clearly visible? What are the setting and lighting? "
+    "For images without a person, describe the main subject instead. "
+    "Write one concise, factual training caption using only visible details. "
+    "Omit all descriptions of eyes and hair, including colour, shape, length and style. "
+    "Skip details hidden by the crop. Return only the caption, without questions or labels."
 )
 
 # Deterministic-but-varied mock captions so dataset flows are testable offline.

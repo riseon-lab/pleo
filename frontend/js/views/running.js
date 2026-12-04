@@ -976,7 +976,7 @@ export async function render(root, car = false) {
   async function collectResult(job) {
     // The attach-asset call republishes the job's "done" event; don't try to
     // collect the same (already-consumed) outbox result twice.
-    if (collectingResults.has(job.result_id)) return;
+    if (job.dataset_shot || collectingResults.has(job.result_id)) return;
     collectingResults.add(job.result_id);
     let shownResult = false;
     try {
@@ -1051,6 +1051,7 @@ export async function render(root, car = false) {
       showStep(ev);
     } else if (ev.type === 'job') {
       const j = ev.job;
+      if (j.dataset_shot) { refreshQueue(); return; }
       if (isVideoKind(modelKind(j.model_id)) && j.status !== 'queued' && j.width > 0 && j.height > 0) {
         setPreviewAspect(j.width, j.height);
       }
