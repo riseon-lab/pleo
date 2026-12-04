@@ -2,11 +2,10 @@
 import { getApiKeys } from './settings.js';
 import { api, apiBlob, onEvent } from '../api.js';
 import { encryptBytes, encryptJSON } from '../crypto.js';
-import { getParams, saveParams, getLoraStack, saveLoraStack, getUI, saveUI, getStudioLooks, saveStudioLooks } from '../state.js';
+import { getParams, saveParams, getLoraStack, saveLoraStack, getUI, saveUI } from '../state.js';
 import { h, clear, toast, modal, lightbox, confirmModal, fmtBytes } from '../ui.js';
 import { assetMime, decryptedAssetURL, evictDecryptedAssetURL, saveReferenceAsset } from './assets.js';
-import { promptBuilder } from '../studio/builder.js';
-import { composePrompt, selectedDirections, DEFAULT_SELECTIONS } from '../studio/catalog.js';
+import { carDesign } from './car-design.js';
 import { icon } from '../studio/icons.js';
 
 // FHD presets are snapped to the models' 16px latent grid (1080 → 1072).
@@ -37,8 +36,9 @@ const VIDEO_MIMES = new Set(['video/mp4']);
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_SOURCE_VIDEO_BYTES = 64 * 1024 * 1024;
 const collectingResults = new Set();
+const referenceDrafts = new Map(); // In-memory references survive switching workspaces.
 
-export async function render(root) {
+export async function render(root, car = false) {
   const [modelsRes, queueRes] = await Promise.all([api('/api/models'), api('/api/queue')]);
   const models = modelsRes.models;
   if (!models.length) {
@@ -51,9 +51,10 @@ export async function render(root) {
     saveUI({ selectedModel: modelId });
   }
   let model = models.find(m => m.id === modelId);
-  let params = getParams(modelId, defaultsOf(model));
-  let loraStack = normalizeStack(getLoraStack(modelId), model.lora_defaults);
-  let refFile = null; // transient plaintext reference image
+  const draftKey = () => car ? `car:${modelId}` : modelId;
+  let params = getParams(draftKey(), defaultsOf(model));
+  let loraStack = normalizeStack(getLoraStack(draftKey()), model.lora_defaults);
+  let refFile = referenceDrafts.get(draftKey()) || null;
   let drivingFile = null; // transient plaintext driving video
   let videoTier = params.video_tier || model.defaults?.video_tier || '480p';
   let videoAspect = params.video_aspect || model.defaults?.video_aspect || 'source';
@@ -74,8 +75,8 @@ export async function render(root) {
       persist();
       modelId = modelSel.value;
       model = models.find(m => m.id === modelId);
-      params = getParams(modelId, defaultsOf(model));
-      loraStack = normalizeStack(getLoraStack(modelId), model.lora_defaults);
+      params = getParams(draftKey(), defaultsOf(model));
+      loraStack = normalizeStack(getLoraStack(draftKey()), model.lora_defaults);
       saveUI({ selectedModel: modelId });
       syncInputs();
     },
@@ -84,24 +85,7 @@ export async function render(root) {
   const prompt = h('textarea', { class: 'main-prompt', placeholder: 'Prompt…', oninput: persist });
   const promptHelp = h('p', { class: 'muted field-help', hidden: true }, 'Describe the action and camera movement. This distilled CFG 1 profile does not use a negative prompt.');
   const promptField = h('label', { class: 'field' }, h('span', {}, 'Prompt'), prompt, promptHelp);
-  const builder = promptBuilder({ value: initialRecipe(params), onChange: () => { syncPrompt(); persist(); } });
-  const character = h('input', { type: 'text', maxlength: 80, placeholder: 'Name this character', 'aria-label': 'Character name', oninput: () => {
-    builder.patch({ character: character.value }); persist();
-  } });
-  const identity = h('input', { type: 'text', maxlength: 250, placeholder: 'LoRA trigger word or subject', title: 'Use your character LoRA’s trigger word here.', 'aria-label': 'Character trigger or subject', oninput: () => {
-    builder.patch({ identity: identity.value }); syncPrompt(); persist();
-  } });
-  const extras = h('input', { type: 'text', maxlength: 3000, placeholder: 'Add a detail in your own words…', 'aria-label': 'Extra details', oninput: () => {
-    builder.patch({ extra: extras.value }); syncPrompt(); persist();
-  } });
-  const modeButton = h('button', { class: 'text-btn', onclick: () => {
-    builder.patch({ mode: builder.value.mode === 'manual' ? 'builder' : 'manual' }); syncPrompt(); persist();
-  } });
-  const promptMode = h('span', { class: 'muted' });
-  const promptDetails = h('details', { class: 'studio-prompt-details' },
-    h('summary', {}, icon('file-text'), 'View final prompt', promptMode),
-    h('div', { class: 'prompt-content' },
-      h('div', { class: 'row between' }, h('p', { class: 'muted' }, 'This exact prompt is sent to the selected model.'), modeButton), promptField));
+  const design = car ? carDesign(params.design, persist) : null;
   const negative = h('textarea', { placeholder: 'Negative prompt (optional)', style: 'min-height:48px', oninput: persist });
   const negativeField = h('label', { class: 'field' }, h('span', {}, 'Negative prompt'), negative);
   const steps = num({ min: 1, max: 200, step: 1, oninput: () => { persist(); renderVideoTiming(); } });
@@ -134,14 +118,18 @@ export async function render(root) {
     const f = refInput.files[0];
     if (f) await useSourceFile(f);
   } });
+  const refThumb = h('img', { class: 'reference-thumb', alt: 'Selected reference', hidden: !refFile, src: refFile?.url });
   const refLabel = h('span', {}, 'Reference image (required for edit models)');
   const refClear = h('button', { class: 'btn ghost small', type: 'button', hidden: true, onclick: () => {
     if (refFile?.ownedURL) URL.revokeObjectURL(refFile.url);
-    refFile = null; refInput.value = ''; refClear.hidden = true;
+    refThumb.hidden = true; refThumb.removeAttribute('src');
+    referenceDrafts.delete(draftKey());
+    refFile = null; refLabel.textContent = 'Reference image (optional)'; refInput.value = ''; refClear.hidden = true;
     renderVideoSource(); syncAspect();
   } }, 'Clear reference');
   const refField = h('div', { class: 'field', style: 'grid-column:1 / -1' },
-    h('label', { class: 'field' }, refLabel, refInput), refClear);
+    h('label', { class: 'field' }, refLabel, refInput), refThumb, h('div', { class: 'row gap' },
+      h('button', { class: 'btn ghost small', onclick: chooseSourceAsset }, 'Choose from Library'), refClear));
 
   const videoInput = h('input', { type: 'file', accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp', hidden: true, onchange: async () => {
     const f = videoInput.files[0];
@@ -230,17 +218,6 @@ export async function render(root) {
     loraTitle, loraHelp, loraSummary, h('div', { style: 'margin-top:8px' }, loraBtn));
 
   const genBtn = h('button', { class: 'btn studio-generate', onclick: submit }, 'Generate image');
-  const savedLooks = h('div', { class: 'studio-looks' });
-  const controls = h('aside', { class: 'studio-character', 'aria-label': 'Character and model' },
-    h('div', { class: 'section-eyebrow' }, 'YOUR CAST'),
-    h('div', { class: 'character-heading' }, icon('user-circle'), h('span', {}, 'Character direction')),
-    h('label', { class: 'field' }, h('span', {}, 'Character name'), character),
-    h('label', { class: 'field' }, h('span', {}, 'Trigger / subject'), identity,
-      h('p', { class: 'muted field-help' }, 'Use your character LoRA’s trigger word here.')),
-    h('label', { class: 'field' }, h('span', {}, 'Model'), modelSel), loraField,
-    h('div', { class: 'character-save-row' },
-      h('button', { class: 'btn ghost small', onclick: saveLook }, icon('bookmark'), 'Save direction')),
-    savedLooks, refField, wanControls);
   const advanced = h('details', { class: 'studio-advanced', id: 'studio-advanced' },
     h('summary', {}, icon('adjustments'), 'Generation settings', h('span', { class: 'muted' }, 'Seed, steps, guidance & dimensions')),
     h('div', { class: 'advanced-body' }, negativeField, stepCfgFields, dimensionFields, seedField));
@@ -248,9 +225,10 @@ export async function render(root) {
   // ---------- viewer ----------
   const previewImg = h('img', { alt: 'preview', hidden: true });
   const previewVideo = h('video', { controls: true, playsinline: true, loop: true, preload: 'metadata', hidden: true });
-  const emptyNote = h('span', { class: 'studio-example-label' }, 'Studio example · create your own below');
   const previewEmpty = h('div', { class: 'preview-empty studio-example' },
-    h('img', { src: '/assets/studio-example.jpg', alt: 'Example editorial portrait in a black top and tailored gray trousers' }), emptyNote);
+    h('img', { src: car ? '/assets/car-studio.jpg' : '/assets/studio-example.jpg',
+      alt: car ? 'Automotive photography example' : 'Editorial portrait example' }),
+    h('span', { class: 'studio-example-label' }, 'Example image'));
   const generationMotion = h('div', { class: 'generation-motion', 'aria-hidden': true, hidden: true },
     h('i', {}), h('i', {}), h('i', {}));
   const previewLabel = h('span', { class: 'generation-label', hidden: true }, 'Preparing your image');
@@ -282,39 +260,14 @@ export async function render(root) {
   const queueCard = h('details', { class: 'studio-queue', id: 'studio-queue' },
     h('summary', {}, icon('stack-2'), 'Queue & recent generations', queueCount),
     h('div', { class: 'queue-body' }, h('div', { class: 'row between' }, h('h3', {}, 'Queue'), clearBtn), queueList));
-  const directionList = h('div', { class: 'direction-summary', 'aria-live': 'polite' });
-  const modeSwitch = h('div', { class: 'studio-mode-switch', role: 'group', 'aria-label': 'Generation type' },
-    ...['Image', 'Video'].map((label, i) => h('button', { 'aria-pressed': false, onclick: () => {
-      const wantedVideo = Boolean(i);
-      if (isVideoKind(model.kind) === wantedVideo) return;
-      const remembered = getUI()[wantedVideo ? 'studioVideoModel' : 'studioImageModel'];
-      const next = models.find(m => m.id === remembered && isVideoKind(m.kind) === wantedVideo)
-        || models.find(m => isVideoKind(m.kind) === wantedVideo);
-      if (next) { modelSel.value = next.id; modelSel.dispatchEvent(new Event('change')); }
-    } }, icon(i ? 'video' : 'photo'), label)));
-  const directionPanel = h('aside', { class: 'studio-direction', 'aria-label': 'Selected direction' },
-    h('div', { class: 'section-eyebrow' }, 'YOUR DIRECTION'), directionList,
-    models.some(m => isVideoKind(m.kind)) && models.some(m => !isVideoKind(m.kind)) ? modeSwitch : null,
-    h('button', { class: 'studio-queue-link', onclick: () => { queueCard.open = true; queueCard.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
-      icon('stack-2'), 'View queue & results'),
-    h('p', { class: 'muted studio-note' }, 'Watch your direction take shape. Early previews are approximate; stop the run if it heads the wrong way.'));
-
+  const controls = h('section', { class: 'orbit-controls' }, promptField, design?.element,
+    refField, h('label', { class: 'field' }, h('span', {}, 'Model'), modelSel), loraField, wanControls,
+    advanced, h('div', { class: 'studio-command' }, resolutionField, genBtn));
   const badgeHost = h('span', {}, runnerBadge(modelsRes.runner, models));
-  root.append(h('div', { class: 'view-head studio-head' },
-    h('div', {}, h('span', { class: 'section-eyebrow' }, 'THE CREATION ROOM'),
-      h('h1', {}, 'Character ', h('span', { class: 'heading-slash' }, '/'), ' 001')), badgeHost),
-    h('div', { class: 'run-layout studio-stage' }, controls, viewer, directionPanel),
-    builder.element,
-    h('div', { class: 'studio-command' },
-      h('label', { class: 'studio-extra' }, h('span', {}, 'Extra details'), extras),
-      h('div', { class: 'studio-command-actions' }, h('a', { class: 'studio-settings-link', 'aria-label': 'Generation settings', href: '#studio-advanced', onclick: e => {
-        e.preventDefault(); advanced.open = !advanced.open;
-        if (advanced.open) advanced.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      } }, icon('adjustments'), h('span', {}, 'Settings')), resolutionField, genBtn)),
-    promptDetails, advanced, queueCard);
-
+  root.append(h('div', { class: 'view-head orbit-head' },
+    h('h1', {}, car ? 'Car studio' : 'Create'), badgeHost),
+    h('div', { class: 'run-layout orbit-workspace' }, controls, viewer), queueCard);
   syncInputs();
-  renderSavedLooks();
   if (queueRes.current) {
     beginJob(queueRes.current);
     if (queueRes.current.progress) showStep({ job_id: queueRes.current.id, ...queueRes.current.progress });
@@ -324,67 +277,11 @@ export async function render(root) {
 
   // ---------- behavior ----------
   function defaultsOf(m) {
-    return { prompt: '', negative: '', ...m.defaults };
-  }
-
-  function initialRecipe(saved) {
-    return saved.studio || { selections: DEFAULT_SELECTIONS, mode: saved.prompt?.trim() ? 'manual' : 'builder' };
-  }
-
-  function syncPrompt() {
-    const manual = builder.value.mode === 'manual';
-    prompt.readOnly = !manual;
-    if (!manual) prompt.value = composePrompt(builder.value);
-    promptMode.textContent = manual ? 'Manual prompt' : 'Built from your selections';
-    modeButton.textContent = manual ? 'Use prompt builder' : 'Use manual prompt';
-    extras.disabled = manual;
-    if (manual) promptDetails.open = true;
-    clear(directionList);
-    if (manual) directionList.append(h('p', { class: 'muted' }, 'Manual prompt active. Choose any direction below to switch back to the builder.'));
-    else {
-      const selected = selectedDirections(builder.value);
-      for (const item of selected.slice(0, 7)) directionList.append(h('div', {}, icon(item.icon), h('span', {}, item.label)));
-      if (selected.length > 7) directionList.append(h('small', { class: 'muted' }, `+ ${selected.length - 7} more details`));
-      if (!selected.length) directionList.append(h('p', { class: 'muted' }, 'Choose a direction from the workbench below.'));
-    }
-  }
-
-  function saveLook() {
-    const name = h('input', { type: 'text', maxlength: 80, value: character.value || 'Untitled direction', 'aria-label': 'Direction name' });
-    const form = h('form', { onsubmit: event => {
-      event.preventDefault();
-      if (!name.value.trim()) return;
-      persist();
-      saveStudioLooks([...getStudioLooks(), { id: crypto.randomUUID(), name: name.value.trim(), modelId,
-        params: getParams(modelId, defaultsOf(model)), stack: loraStack }]);
-      picker.close(); renderSavedLooks(); toast('Direction and LoRA stack saved on this browser', 'success');
-    } }, h('p', { class: 'muted' }, 'Saves your selections, generation settings and full LoRA stack in this browser. It does not create or train a new LoRA.'),
-    h('label', { class: 'field' }, h('span', {}, 'Direction name'), name), h('button', { class: 'btn', type: 'submit' }, 'Save direction'));
-    const picker = modal('Save character direction', form);
-    name.focus();
-  }
-
-  function renderSavedLooks() {
-    clear(savedLooks);
-    for (const look of getStudioLooks()) {
-      savedLooks.append(h('div', { class: 'saved-look-row' },
-        h('button', { class: 'saved-look', onclick: () => {
-          const target = models.find(m => m.id === look.modelId);
-          if (!target) return toast('The model for this direction is no longer configured', 'error');
-          persist(); modelId = target.id; model = target; modelSel.value = modelId;
-          params = { ...defaultsOf(model), ...look.params };
-          loraStack = normalizeStack(look.stack, model.lora_defaults);
-          saveLoraStack(modelId, loraStack); saveUI({ selectedModel: modelId }); syncInputs(); persist();
-          toast(`Loaded ${look.name}`, 'success');
-        } }, icon('user-circle'), h('span', {}, look.name)),
-        h('button', { class: 'icon-btn', 'aria-label': `Remove saved direction ${look.name}`, onclick: () => {
-          saveStudioLooks(getStudioLooks().filter(item => item.id !== look.id)); renderSavedLooks();
-        } }, icon('x'))));
-    }
+    return { prompt: '', negative: '', ...m.defaults, ...(car ? { width: 1216, height: 832 } : {}) };
   }
 
   function persist() {
-    saveParams(modelId, {
+    saveParams(draftKey(), {
       prompt: prompt.value, negative: negative.value,
       steps: +steps.value, cfg: +cfg.value, seed: +seed.value,
       width: +width.value, height: +height.value,
@@ -393,7 +290,7 @@ export async function render(root) {
       video_seconds: videoSeconds,
       num_frames: videoFrameCount(),
       fps: videoFps,
-      studio: builder.value,
+      ...(design ? { design: design.values() } : {}),
     });
   }
 
@@ -402,12 +299,8 @@ export async function render(root) {
     saveUI({ selectedModel: modelId, [isVideo ? 'studioVideoModel' : 'studioImageModel']: modelId });
     const isDriven = isDrivenKind(model.kind);
     const isLockedVideo = model.kind === 'img2video' || model.kind === 'motion2video';
-    prompt.value = params.prompt ?? '';
-    builder.set(initialRecipe(params));
-    character.value = builder.value.character;
-    identity.value = builder.value.identity;
-    extras.value = builder.value.extra;
-    syncPrompt();
+    prompt.value = params.studio && params.studio.mode !== 'manual' ? '' : params.prompt ?? '';
+    prompt.placeholder = car ? 'Describe the car or the changes you want…' : 'Prompt…';
     negative.value = params.negative ?? '';
     steps.value = params.steps ?? 4;
     cfg.value = params.cfg ?? 1;
@@ -434,7 +327,7 @@ export async function render(root) {
     resolutionField.hidden = isVideo;
     dimensionFields.hidden = isVideo;
     refField.style.display = model.kind === 'edit' || model.supports_reference_image ? '' : 'none';
-    refLabel.textContent = model.supports_reference_image ? 'Reference image (optional)' : 'Reference image (required for edit models)';
+    refLabel.textContent = refFile ? 'Reference · ' + refFile.name : model.supports_reference_image ? 'Reference image (optional)' : 'Reference image (required for edit models)';
     refClear.hidden = !refFile || !model.supports_reference_image;
     drivingField.hidden = !isDriven;
     videoSecondsField.hidden = isDriven;
@@ -453,10 +346,6 @@ export async function render(root) {
       : model.kind === 'motion2video' ? 'Raw-video performance transfer · 10-step distilled profile'
         : 'Source-guided whole-shot recreation · reference image conditioned';
     genBtn.textContent = isVideo ? 'Generate video' : 'Generate image';
-    [...modeSwitch.children].forEach((button, i) => button.setAttribute('aria-pressed', String(Boolean(i) === isVideo)));
-    emptyNote.textContent = isVideo
-      ? `Your video appears here. ${isDriven ? 'The guide stays local and transient while Wan works.' : 'The start frame stays visible while Wan works.'}`
-      : 'Studio example · create your own below';
     renderVideoTier();
     renderVideoAspect();
     renderVideoTiming();
@@ -604,6 +493,9 @@ export async function render(root) {
       width: dimensions.width, height: dimensions.height,
       ownedURL: !existingURL,
     };
+    refThumb.src = url; refThumb.hidden = false;
+    referenceDrafts.set(draftKey(), refFile);
+    refLabel.textContent = 'Reference · ' + name;
     refClear.hidden = !model.supports_reference_image;
     renderVideoSource();
     syncAspect();
@@ -728,7 +620,7 @@ export async function render(root) {
     const wanStackNote = h('p', { class: 'muted' });
 
     function persistStack() {
-      saveLoraStack(modelId, loraStack);
+      saveLoraStack(draftKey(), loraStack);
       renderLoraSummary();
     }
 
@@ -816,7 +708,8 @@ export async function render(root) {
     const isVideo = isVideoKind(model.kind);
     const isDriven = isDrivenKind(model.kind);
     const enabledLoras = loraStack.filter(l => l.enabled);
-    if (!prompt.value.trim()) { toast('Enter a prompt first', 'error'); return; }
+    const requestPrompt = design ? design.prompt(prompt.value, Boolean(refFile)) : prompt.value.trim();
+    if (!requestPrompt) { toast(car ? 'Describe your car or choose a design detail first' : 'Enter a prompt first', 'error'); return; }
     if (model.kind === 'edit' && !refFile) { toast('This model needs a reference image', 'error'); return; }
     if (isVideo && !refFile) { toast(model.kind === 'img2video' ? 'Wan needs a start image' : 'This model needs a reference image', 'error'); return; }
     if (isDriven && !drivingFile) { toast('This model needs a driving video', 'error'); return; }
@@ -850,7 +743,7 @@ export async function render(root) {
       }
       const body = isVideo ? {
         model_id: modelId,
-        prompt: prompt.value,
+        prompt: requestPrompt,
         negative_prompt: model.kind === 'video2video' ? negative.value : '',
         steps: model.kind === 'video2video' ? +steps.value : model.defaults.steps,
         cfg: model.kind === 'video2video' ? +cfg.value : model.defaults.cfg,
@@ -869,7 +762,7 @@ export async function render(root) {
         fps: videoFps,
       } : {
         model_id: modelId,
-        prompt: prompt.value,
+        prompt: requestPrompt,
         negative_prompt: negative.value,
         steps: +steps.value, cfg: +cfg.value,
         width: w, height: hgt,
@@ -1188,7 +1081,6 @@ export async function render(root) {
     previewVideo.removeAttribute('src');
     previewVideo.load();
     if (resultObjectURL) URL.revokeObjectURL(resultObjectURL);
-    if (refFile?.ownedURL && refFile.url) URL.revokeObjectURL(refFile.url);
     drivingPreview.pause();
     drivingPreview.removeAttribute('src');
     drivingPreview.load();

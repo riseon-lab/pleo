@@ -54,12 +54,11 @@ async function navigate(path) {
   const link = page.locator(`.nav-item[data-path="${path}"]`);
   if (!await link.isVisible()) await page.click('#collapse-btn');
   await link.click();
+  if (path === 'cars' || path === 'running')
+    await page.getByRole('heading', { name: path === 'cars' ? 'Car studio' : 'Create', exact: true }).waitFor();
 }
 
 async function setPrompt(value) {
-  const details = page.locator('.studio-prompt-details');
-  if (!await details.getAttribute('open').then(v => v !== null)) await details.locator('summary').click();
-  if (await page.locator('.main-prompt').evaluate(el => el.readOnly)) await page.getByRole('button', { name: 'Use manual prompt', exact: true }).click();
   await page.locator('.main-prompt').fill(value);
 }
 
@@ -78,7 +77,15 @@ check('entered app after signup', true);
 await page.waitForSelector('.run-layout', { timeout: 10000 });
 check('saved non-Wan LoRA loads when model defaults are null',
   (await page.locator('.lora-chip').textContent()).includes('saved-disabled.safetensors'));
-check('studio opens with icon-based directions', await page.locator('.direction-choice svg').count() >= 6);
+check('Create opens with an empty editable prompt', await page.locator('.main-prompt').inputValue() === '' && await page.locator('.main-prompt').isEditable());
+await navigate('cars');
+await page.getByLabel('Body style').selectOption('Grand tourer');
+await setPrompt('Candy red with pop-up headlights');
+await navigate('running');
+check('Car studio has an independent prompt', await page.locator('.main-prompt').inputValue() === '');
+await navigate('cars');
+check('car design draft survives navigation', await page.locator('.main-prompt').inputValue() === 'Candy red with pop-up headlights' && await page.getByLabel('Body style').inputValue() === 'Grand tourer');
+await navigate('running');
 await setPrompt('a lighthouse at dusk, oil painting');
 await page.locator('.studio-advanced summary').click();
 await page.fill('.grid2 label:has(span:text("Steps")) input', '4');

@@ -1,21 +1,13 @@
 # Pleo
 
-The interface opens into Character Studio: an editorial character preview and
-an icon-based prompt workbench. Choose from 160 camera, scene, action, pose,
-outfit, expression, lighting and detail directions, add a LoRA trigger and
-optional extra instructions, then review the exact prompt before generation.
-Qwen Image 2.1 handles text-to-image generation and reference-image editing.
+Create opens with an editable prompt for Qwen Image 2.1. Car studio has its own
+sidebar entry, prompt, camera and vehicle settings, reference image and LoRA stack.
+Upload a reference or choose one from the Library to edit it. Both workspaces
+use the same generation queue and encrypted asset library. Prompts and settings
+are saved in the current browser; selected references stay in memory until reload.
 
-LoRA stacking keeps per-file strengths and enable switches. **Save direction** stores the recipe, model,
-generation settings and stack in the current browser. These are local presets,
-not trained characters; clearing browser storage removes them.
-
-Create, Models, Library, LoRA library, Data Studio, Training and Settings share
-the dark charcoal theme and locally bundled Obel Mono typography
-([Typographic Systems](https://typographic.systems/obel-mono), SIL OFL 1.1).
-On phones, Menu opens full-width navigation and the generation controls
-remain pinned to the bottom. The opening portrait is labelled as an example;
-live generation replaces it with the actual output.
+The dark interface uses red accents, rounded panels and locally bundled Inter.
+On phones, Menu opens the workspace navigation.
 
 The generation viewer has a subtle blue motion effect while working. Click
 **Enlarge preview** (or the live image) to watch it in a larger view; **Stop

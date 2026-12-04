@@ -14,6 +14,7 @@ import * as training from './views/training.js';
 
 const ROUTES = [
   { path: 'running', label: 'Create', icon: 'running', view: running },
+  { path: 'cars', label: 'Car studio', icon: 'cars', view: { render: root => running.render(root, true) } },
   { path: 'models', label: 'Models', icon: 'models', view: models },
   { path: 'assets', label: 'Library', icon: 'assets', view: assets },
   { path: 'loras', label: 'LoRA library', icon: 'loras', view: loras },
@@ -140,7 +141,7 @@ function buildSidebar() {
   const nav = clear(document.getElementById('side-nav'));
   for (const r of ROUTES) {
     const item = h('button', { class: 'nav-item', dataset: { path: r.path }, onclick: () => { setNavigationOpen(false); location.hash = `#/${r.path}`; } });
-    item.append(icon({ running: 'sparkles', models: 'box', assets: 'photo', loras: 'adjustments', data: 'database', training: 'school' }[r.icon]));
+    item.append(icon({ running: 'sparkles', cars: 'car', models: 'box', assets: 'photo', loras: 'adjustments', data: 'database', training: 'school' }[r.icon]));
     item.append(h('span', { class: 'nav-label' }, r.label));
     nav.append(item);
   }
@@ -174,17 +175,22 @@ async function route() {
   saveUI({ route: entry.path });
   document.querySelectorAll('.nav-item').forEach(el =>
     el.classList.toggle('active', el.dataset.path === entry.path));
-  const view = clear(document.getElementById('view'));
+  const previousView = document.getElementById('view');
+  const view = previousView.cloneNode(false);
+  previousView.replaceWith(view);
   try {
-    currentCleanup = await entry.view.render(view, entry.planned) || null;
+    const cleanup = await entry.view.render(view, entry.planned);
+    if (view.isConnected) currentCleanup = cleanup || null;
+    else cleanup?.();
   } catch (e) {
+    if (!view.isConnected) return;
     console.error(e);
     view.append(h('div', { class: 'card' }, h('h2', {}, 'Something went wrong'), h('p', { class: 'muted' }, e.message)));
     toast(e.message, 'error');
   }
 }
 
-function viewType(path) { document.body.classList.toggle('is-studio', path === 'running'); }
+function viewType(path) { document.body.classList.toggle('is-studio', path === 'running' || path === 'cars'); }
 
 export function logoutAndReload() {
   api('/api/auth/logout', { method: 'POST' }).catch(() => { });
