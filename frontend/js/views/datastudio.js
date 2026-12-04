@@ -309,7 +309,9 @@ function dsTile(dsId, item, refresh) {
       h('p', {}, item.generation.title),
       h('p', { class: 'muted' }, [item.generation.model_id, `${item.generation.width}×${item.generation.height}`,
         `seed ${item.generation.seed}`, `${item.generation.steps} steps`, `CFG ${item.generation.cfg}`].join(' · ')),
-      h('p', {}, item.generation.prompt)),
+      h('p', {}, item.generation.prompt),
+      item.generation.negative_prompt && h('p', {}, 'Negative prompt · ' + item.generation.negative_prompt),
+      item.generation.loras?.map(lora => h('p', {}, `LoRA · ${lora.file} · strength ${lora.strength}`))),
     h('div', { class: 'row between', style: 'margin-top:6px' },
       h('span', { class: 'muted mono', style: 'font-size:11px' }, `${item.file} · ${fmtBytes(item.size)}`),
       h('button', {

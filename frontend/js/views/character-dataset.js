@@ -9,6 +9,7 @@ let session;
 
 export function characterDatasetPanel(openDataset) {
   if (!session) session = makePanel();
+  else if (session.panel.open) session.refreshLoras();
   session.openDataset = openDataset;
   return session.panel;
 }
@@ -17,11 +18,11 @@ function makePanel() {
   const panel = h('details', {class: 'card character-builder'});
   const body = h('div', {});
   panel.append(h('summary', {}, 'Generate a character dataset'), body);
-  const state = {panel};
+  const state = {panel, refreshLoras};
   const shots = characterShots();
   const batchId = crypto.randomUUID();
   let ref, model, busy = false, stopping = false, activeJob, datasetId;
-  let loading = false, started = false;
+  let loading = false, started = false, loras = [];
   const name = h('input', {type: 'text', value: 'Character study', maxlength: 120, 'aria-label': 'Dataset name'});
   const file = h('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp', 'aria-label': 'Upload character reference'});
   const library = h('select', {'aria-label': 'Choose reference from Assets'}, h('option', {value: ''}, 'Choose from Assets…'));
@@ -40,9 +41,28 @@ function makePanel() {
   const grid = h('div', {class: 'ds-grid'});
   for (const shot of shots) {
     const prompt = h('textarea', {'aria-label': shot.title + ' prompt', maxlength: 3800}, shot.prompt);
-    const dim = key => h('input', {type: 'number', min: 64, max: 2048, step: 16, value: shot[key],
-      'aria-label': shot.title + ' ' + key, oninput: e => { shot[key] = e.target.valueAsNumber; refresh(); }});
-    const width = dim('width'), height = dim('height');
+    const numberInput = (key, label, min, max, step = 1) => h('input', {
+      type: 'number', min, max, step, required: true, value: shot[key],
+      'aria-label': shot.title + ' ' + label,
+      oninput: e => { shot[key] = e.target.valueAsNumber; refresh(); },
+    });
+    const width = numberInput('width', 'Width', 64, 2048, 16);
+    const height = numberInput('height', 'Height', 64, 2048, 16);
+    const steps = numberInput('steps', 'Steps', 1, 200);
+    const cfg = numberInput('cfg', 'CFG scale', 0, 30, 'any');
+    const seed = numberInput('seed', 'Seed', -1, 2147483647);
+    const strength = numberInput('strength', 'LoRA strength', -2, 2, 'any');
+    const negative = h('textarea', {maxlength: 8000, 'aria-label': shot.title + ' Negative prompt',
+      oninput: e => { shot.negativePrompt = e.target.value; }});
+    const lora = h('select', {'aria-label': shot.title + ' LoRA',
+      onchange: e => { shot.lora = e.target.value; refresh(); }},
+      h('option', {value: ''}, 'None'));
+    const setting = (label, input) => h('label', {class: 'field'}, h('span', {}, label), input);
+    const strengthField = setting('LoRA strength', strength);
+    const settings = h('fieldset', {class: 'character-shot-settings'},
+      h('div', {class: 'character-setting-grid'}, setting('Steps', steps), setting('CFG scale', cfg)),
+      setting('Seed (−1 = random)', seed), setting('Negative prompt', negative),
+      setting('LoRA', lora), strengthField);
     prompt.oninput = () => { shot.prompt = prompt.value; refresh(); };
     const badge = h('span', {class: 'badge'});
     const image = h('img', {alt: shot.title, hidden: true, onclick: () => lightbox(image.src)});
@@ -50,11 +70,13 @@ function makePanel() {
     const caption = h('textarea', {'aria-label': shot.title + ' caption', maxlength: 4000,
       oninput: e => { shot.caption = e.target.value; refresh(); }});
     const review = h('div', {hidden: true}, h('label', {}, selected, ' Include in dataset'), h('label', {}, 'Caption', caption));
-    const retry = makeButton('Retry shot', () => run([shot]));
+    const generateShot = makeButton('Generate shot', () => run([shot]));
     const detail = h('small', {class: 'muted'});
     grid.append(h('article', {class: 'card ds-item'}, h('h3', {}, shot.number + '. ' + shot.title),
-      badge, detail, prompt, h('div', {class: 'row gap'}, width, '×', height), image, review, retry));
-    rows.set(shot, {prompt, width, height, badge, image, selected, caption, review, retry, detail});
+      badge, detail, prompt, h('div', {class: 'row gap'}, width, '×', height),
+      h('details', {}, h('summary', {}, 'Generation settings'), settings), image, review, generateShot));
+    rows.set(shot, {prompt, width, height, steps, cfg, seed, strength, strengthField, lora, settings,
+      badge, image, selected, caption, review, generateShot, detail});
   }
   const reset = makeButton('Start another dataset', async () => {
     if (!datasetId && shots.some(s => s.output) &&
@@ -68,7 +90,7 @@ function makePanel() {
   });
   body.append(h('p', {class: 'muted'}, 'Upload one character photo or a sheet showing the same character. Only selected generated shots enter the dataset. Keep this tab open through review and save.'),
     h('div', {class: 'row gap character-controls'}, file, library, preview, referenceInfo),
-    h('p', {class: 'muted'}, 'Qwen Image 2.1 accepts these preset sizes exactly. Custom dimensions must be 64–2048 pixels in multiples of 16.'),
+    h('p', {class: 'muted'}, 'Custom dimensions must be 64–2048 pixels in multiples of 16. Choose Qwen Image 2.1 LoRAs from your ', h('a', {href: '#/loras'}, 'LoRA library'), '.'),
     h('details', {}, h('summary', {}, 'Instruction appended to every prompt'), h('p', {}, identity)),
     h('div', {class: 'row gap character-controls'}, start, stop), status, grid,
     h('div', {class: 'row gap character-controls'}, h('label', {}, 'Dataset name', name), save, reset));
@@ -77,6 +99,13 @@ function makePanel() {
     try {
       const [{models}, {assets}] = await Promise.all([api('/api/models'), api('/api/assets')]);
       model = models.find(m => m.id === 'qwen-image-2.1' && m.supports_reference_image);
+      if (!model) throw new Error('Qwen Image 2.1 with reference support is unavailable.');
+      for (const [shot, row] of rows) {
+        for (const key of ['steps', 'cfg', 'seed']) {
+          shot[key] = model.defaults[key];
+          row[key].value = shot[key];
+        }
+      }
       for (const a of assets.filter(a => assetMime(a).startsWith('image/'))) {
         const option = h('option', {value: a.id, 'data-mime': assetMime(a)}, a.kind + ' · ' + new Date(a.created * 1000).toLocaleString() + ' · ' + a.id);
         library.append(option);
@@ -84,12 +113,30 @@ function makePanel() {
           if (meta.name) option.textContent = meta.name;
         }).catch(() => {});
       }
-      if (!model) throw new Error('Qwen Image 2.1 with reference support is unavailable.');
-      panel.removeEventListener('toggle', onToggle);
+
     } catch (e) { toast(e.message, 'error'); }
     finally { loading = false; refresh(); }
   }
-  function onToggle() { if (panel.open && !loading) load(); }
+  async function refreshLoras() {
+    try {
+      ({loras} = await api('/api/loras'));
+      for (const [shot, {lora}] of rows) {
+        lora.replaceChildren(h('option', {value: ''}, 'None'),
+          ...loras.map(entry => h('option', {value: entry.file}, entry.label || entry.file)));
+        if (shot.lora && !loras.some(entry => entry.file === shot.lora)) {
+          lora.append(h('option', {value: shot.lora}, shot.lora + ' (unavailable)'));
+        }
+        lora.value = shot.lora;
+      }
+      refresh();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  function onToggle() {
+    if (!panel.open) return;
+    if (!model && !loading) load();
+    refreshLoras();
+  }
   panel.addEventListener('toggle', onToggle);
 
   async function setReference(fromAsset) {
@@ -126,14 +173,15 @@ function makePanel() {
   file.onchange = () => setReference(false);
   library.onchange = () => setReference(true);
   function valid(s) {
-    return s.prompt.trim() && [s.width, s.height].every(v => v >= 64 && v <= 2048 && v % 16 === 0);
+    const row = rows.get(s);
+    return s.prompt.trim() && [row.width, row.height, row.steps, row.cfg, row.seed].every(input => input.validity.valid)
+      && (!s.lora || (row.strength.validity.valid && loras.some(entry => entry.file === s.lora)));
   }
   function refresh() {
     const pending = shots.filter(s => !s.output);
     const chosen = shots.filter(s => s.output && s.selected);
     status.textContent = (20 - pending.length) + '/20 complete · ' + chosen.length + ' selected' + (stopping ? ' · Stopping' : '');
     file.disabled = library.disabled = busy || started;
-    start.disabled = busy || !model || !ref || !pending.length || !pending.every(valid) || !!datasetId;
     start.textContent = started ? 'Generate remaining shots (' + pending.length + ')' : 'Generate 20 shots';
     stop.hidden = !busy || !started || !state.running;
     stop.disabled = stopping;
@@ -143,11 +191,15 @@ function makePanel() {
     reset.hidden = !started || busy;
     for (const s of shots) {
       const r = rows.get(s);
-      r.prompt.disabled = r.width.disabled = r.height.disabled = busy || !!s.output || !!datasetId;
+      r.prompt.disabled = r.width.disabled = r.height.disabled = busy || !!datasetId;
+      r.settings.disabled = busy || !model || !!datasetId;
+      r.strengthField.hidden = !s.lora;
       r.badge.textContent = s.status;
       r.detail.textContent = s.error || '';
-      r.retry.hidden = !['Failed', 'Cancelled'].includes(s.status) || !!datasetId;
-      r.retry.disabled = busy || !valid(s);
+      r.generateShot.textContent = s.output ? 'Regenerate shot'
+        : ['Failed', 'Cancelled'].includes(s.status) ? 'Retry shot' : 'Generate shot';
+      r.generateShot.hidden = !!datasetId;
+      r.generateShot.disabled = busy || !ref || !model || !valid(s);
       r.review.hidden = r.image.hidden = !s.output;
       if (s.output && r.image.src !== s.output.url) {
         r.image.src = s.output.url;
@@ -156,6 +208,7 @@ function makePanel() {
       r.selected.checked = !!s.selected;
       r.selected.disabled = r.caption.disabled = busy || !!datasetId;
     }
+    start.disabled = busy || !model || !ref || !pending.length || !pending.every(valid) || !!datasetId;
   }
   name.oninput = refresh;
   async function cancelJob(id) {
@@ -165,9 +218,11 @@ function makePanel() {
   async function generate(shot, original, key) {
     shot.error = '';
     const {job} = await api('/api/generate', {method: 'POST', body: {
-      ...model.defaults, model_id: model.id, dataset_shot: true, hf_key: key,
+      model_id: model.id, dataset_shot: true, hf_key: key,
       ref_image_b64: original, prompt: shot.prompt.trim() + '\n' + identity,
-      width: shot.width, height: shot.height, seed: -1,
+      width: shot.width, height: shot.height, seed: shot.seed, steps: shot.steps, cfg: shot.cfg,
+      negative_prompt: shot.negativePrompt,
+      loras: shot.lora ? [{file: shot.lora, strength: shot.strength}] : [],
     }});
     activeJob = job.id;
     try {
@@ -204,7 +259,11 @@ function makePanel() {
     stopping = false; refresh();
     try {
       const key = (await getApiKeys()).hf_key || null;
-      await runSequence(pending, ref.bytes, (s, original) => generate(s, original, key), () => stopping, refresh);
+      await runSequence(pending, ref.bytes, async (shot, original) => {
+        const output = await generate(shot, original, key);
+        if (shot.output) URL.revokeObjectURL(shot.output.url);
+        return output;
+      }, () => stopping, refresh);
     } catch (e) { toast(e.message, 'error'); }
     finally { stopping = busy = state.running = false; refresh(); }
   }

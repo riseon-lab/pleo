@@ -23,7 +23,8 @@ buf = io.BytesIO()
 Image.new("RGB", (64, 96)).save(buf, format="PNG")
 png = buf.getvalue()
 shot = dict(number=2, job_id="job2", model_id="qwen-image-2.1", prompt="Headshot. Preserve identity.",
-            caption="Headshot.", title="Left 45°", width=64, height=96, seed=42, steps=40, cfg=1)
+            caption="Headshot.", title="Left 45°", width=64, height=96, seed=42, steps=40, cfg=1,
+            negative_prompt="motion blur", loras=[{"file": "portrait.safetensors", "strength": 0.7}])
 manifest = dict(name="Test character", reference="sheet.png", shots=[shot])
 with tempfile.TemporaryDirectory() as tmp, patch.object(datasets, "DATASETS_DIR", Path(tmp)), \
         patch.object(datasets.moderation, "is_enabled", return_value=False):
@@ -46,5 +47,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(datasets, "DATASETS_DIR"
     item, = ds["items"]
     assert item["file"] == "shot-02.png" and item["caption"] == shot["caption"]
     assert item["generation"]["seed"] == 42 and item["generation"]["prompt"] == shot["prompt"]
+    assert item["generation"]["negative_prompt"] == shot["negative_prompt"]
+    assert item["generation"]["loras"] == shot["loras"]
     assert client.get(f'/api/datasets/{ds_id}/images/{item["file"]}').content == png
 print("PASS atomic import, concurrent retries, image bytes, captions, generation metadata")

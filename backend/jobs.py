@@ -6,6 +6,7 @@ import base64
 import io
 import math
 import time
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -309,6 +310,12 @@ async def _worker() -> None:
                     "steps": job["steps"], "cfg": job["cfg"],
                     "width": job["width"], "height": job["height"], "mime": mime,
                 }
+                if job.get("dataset_shot") and mime == "image/png":
+                    meta.update(
+                        negative_prompt=job["negative_prompt"],
+                        loras=[{"file": Path(lora["path"]).name, "strength": lora["strength"]}
+                               for lora in job["loras"]],
+                    )
                 if mime == "video/mp4":
                     meta.update({"fps": job["fps"], "num_frames": job["num_frames"],
                                  "video_tier": job["video_tier"],

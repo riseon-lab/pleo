@@ -26,6 +26,7 @@ export function characterShots() {
   return preset.map(([title, prompt], i) => ({
     number: i + 1, title, prompt, width: i < 10 ? 1440 : i < 17 ? 1072 : 1920,
     height: i < 10 ? 1440 : i < 17 ? 1920 : 1072, status: 'Ready',
+    negativePrompt: '', lora: '', strength: 1,
   }));
 }
 
@@ -37,8 +38,8 @@ export async function runSequence(shots, original, generate, stopped, update) {
     try {
       shot.output = await generate(shot, original);
       shot.status = 'Complete';
-      shot.selected = true;
-      shot.caption = shot.prompt.trim();
+      shot.selected ??= true;
+      shot.caption ??= shot.prompt.trim();
     } catch (error) {
       shot.status = stopped() ? 'Cancelled' : 'Failed';
       shot.error = error.message;

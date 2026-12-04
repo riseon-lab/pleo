@@ -26,3 +26,14 @@ await runSequence(shots.filter(s => !s.output), 'original sheet', generate, () =
 assert.deepEqual(seen.slice(4), [2,...Array.from({length:16}, (_, i) => i+5)]);
 assert(shots.every(s => s.selected && s.caption === s.prompt && s.status === 'Complete'));
 console.log('PASS preset, sequential generation, stable original, cancellation and selective retry');
+
+const shot = shots[0];
+shot.selected = false;
+shot.caption = 'Reviewed caption';
+await runSequence([shot], 'original sheet', async () => { throw Error('regeneration failed'); }, () => false, () => {});
+assert.equal(shot.output, 'output 1');
+await runSequence([shot], 'original sheet', async () => 'replacement', () => false, () => {});
+assert.equal(shot.output, 'replacement');
+assert.equal(shot.selected, false);
+assert.equal(shot.caption, 'Reviewed caption');
+console.log('PASS regeneration preserves caption and selection, with the prior image retained after failure');

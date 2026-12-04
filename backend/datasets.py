@@ -124,6 +124,11 @@ def create_dataset(body: CreateBody):
     return _summary(meta)
 
 
+class ShotLora(BaseModel):
+    file: str = Field(min_length=1, max_length=255)
+    strength: float = Field(ge=-2.0, le=2.0)
+
+
 class GeneratedShot(BaseModel):
     number: int = Field(ge=1, le=20)
     title: str = Field(max_length=120)
@@ -136,6 +141,8 @@ class GeneratedShot(BaseModel):
     steps: int
     cfg: float
     seed: int
+    negative_prompt: str = Field("", max_length=8000)
+    loras: list[ShotLora] = Field(default_factory=list)
 
 
 class GeneratedDataset(CreateBody):
