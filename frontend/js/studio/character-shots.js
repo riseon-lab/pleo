@@ -21,7 +21,18 @@ const preset = [
   ['Evening', '35 mm wide evening street portrait, calm gaze, warm practical lighting, long coat.'],
 ];
 
-export const identity = 'Use the original reference to preserve the exact character identity and proportions. If it is a reference sheet, use its views only to identify the same character. Produce one photograph with a single subject, realistic anatomy, no panels, text or watermark.';
+export function characterDirections(hasReference, {hair, eye_colour}) {
+  const identity = hasReference
+    ? 'Use the original reference to preserve the exact character identity and proportions. If it is a reference sheet, use its views only to identify the same character.'
+    : 'Depict the character from the selected LoRA. Keep the character identity and proportions consistent.';
+  return [
+    identity,
+    hair && `Hair colour: ${hair}`,
+    eye_colour && `Eye colour: ${eye_colour}`,
+    'Produce one photograph with a single subject, realistic anatomy, no panels, text or watermark.',
+  ].filter(Boolean).join('\n');
+}
+
 export function characterShots() {
   return preset.map(([title, prompt], i) => ({
     number: i + 1, title, prompt, width: i < 10 ? 1440 : i < 17 ? 1072 : 1920,

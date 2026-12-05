@@ -3,7 +3,7 @@ import { bufToB64, decryptJSON } from '../crypto.js';
 import { h, confirmModal, lightbox, toast } from '../ui.js';
 import { assetMime, decryptedAssetURL } from './assets.js';
 import { getApiKeys } from './settings.js';
-import { characterShots, identity, runSequence } from '../studio/character-shots.js';
+import { characterDirections, characterShots, runSequence } from '../studio/character-shots.js';
 
 let session;
 
@@ -37,6 +37,14 @@ function makePanel() {
     if (activeJob) await cancelJob(activeJob);
   });
   const save = makeButton('Create Dataset', createDataset);
+  const removeReference = makeButton('Remove reference', () => {
+    URL.revokeObjectURL(ref.url);
+    ref = undefined;
+    file.value = library.value = '';
+    preview.removeAttribute('src');
+    referenceInfo.textContent = '';
+    refresh();
+  });
   const rows = new Map();
   const grid = h('div', {class: 'ds-grid'});
   const numberInput = (min, max, step = 1, attrs = {}) => h('input', {
@@ -50,10 +58,15 @@ function makePanel() {
   const negative = h('textarea', {maxlength: 8000});
   const lora = h('select', {onchange: refresh}, h('option', {value: ''}, 'None'));
   const strengthField = field('LoRA strength', strength);
+  const trigger = h('input', {type: 'text', maxlength: 80});
+  const triggerField = field('LoRA trigger word (optional)', trigger);
+  const hair = h('input', {type: 'text', maxlength: 120, placeholder: 'e.g. dark brown', oninput: refresh});
+  const eyes = h('input', {type: 'text', maxlength: 80, placeholder: 'e.g. hazel', oninput: refresh});
+  const directions = h('p', {class: 'character-directions'});
   const settings = h('fieldset', {class: 'character-generation-settings'},
     h('div', {class: 'character-setting-grid'}, field('Steps', steps), field('CFG scale', cfg),
       field('Seed (−1 = random)', seed)),
-    h('div', {class: 'character-setting-grid'}, field('LoRA', lora), strengthField),
+    strengthField,
     field('Negative prompt', negative));
 
   for (const shot of shots) {
@@ -87,17 +100,25 @@ function makePanel() {
     panel.replaceWith(session.panel);
     session.panel.open = true;
   });
-  body.append(h('p', {class: 'muted'}, 'Upload one character photo or a sheet showing the same character. Only selected generated shots enter the dataset. Keep this tab open through review and save.'),
-    h('div', {class: 'row gap character-controls'}, file, library, preview, referenceInfo),
-    h('p', {class: 'muted'}, 'Custom dimensions must be 64–2048 pixels in multiples of 16. Choose Qwen Image 2.1 LoRAs from your ', h('a', {href: '#/loras'}, 'LoRA library'), '.'),
-    h('details', {}, h('summary', {}, 'Instruction appended to every prompt'), h('p', {}, identity)),
+  body.append(h('p', {class: 'muted'}, 'Choose a character LoRA, add a reference photo or sheet, or use both. Keep this tab open through review and save.'),
+    h('div', {class: 'row gap character-controls'}, file, library, preview, referenceInfo, removeReference),
+    h('div', {class: 'character-setting-grid character-shared-settings'}, field('Character LoRA', lora), triggerField),
+    h('div', {class: 'character-setting-grid character-shared-settings'},
+      field('Hair colour (optional)', hair), field('Eye colour (optional)', eyes)),
+    h('p', {class: 'muted'}, 'Colours guide generation and are added to the saved captions. Choose a Qwen Image 2.1 adapter from your ',
+      h('a', {href: '#/loras'}, 'LoRA library'), '.'),
+    h('p', {class: 'muted'}, 'Custom dimensions must be 64–2048 pixels in multiples of 16.'),
+    h('details', {}, h('summary', {}, 'Instruction appended to every prompt'), directions),
     h('details', {class: 'character-shared-settings'}, h('summary', {}, 'Generation settings for all shots'), settings),
     h('div', {class: 'row gap character-controls'}, start, stop), status, grid,
     h('div', {class: 'row gap character-controls'}, h('label', {}, 'Dataset name', name), save, reset));
   async function load() {
     loading = true;
     try {
-      const [{models}, {assets}] = await Promise.all([api('/api/models'), api('/api/assets')]);
+      const [{models}, {assets}] = await Promise.all([api('/api/models'), api('/api/assets').catch(error => {
+        toast('Could not load reference assets. ' + error.message, 'error');
+        return {assets: []};
+      })]);
       model = models.find(m => m.id === 'qwen-image-2.1' && m.supports_reference_image);
       if (!model) throw new Error('Qwen Image 2.1 with reference support is unavailable.');
       steps.value = model.defaults.steps;
@@ -159,7 +180,7 @@ function makePanel() {
         if (ref) URL.revokeObjectURL(ref.url);
         ref = {url, bytes, label};
       } catch (e) { URL.revokeObjectURL(url); throw e; }
-      preview.src = url; preview.hidden = false;
+      preview.src = url;
       referenceInfo.textContent = label;
       if (fromAsset) file.value = ''; else library.value = '';
     } catch (e) { toast(e.message, 'error'); }
@@ -173,15 +194,24 @@ function makePanel() {
   }
 
   function canGenerate() {
-    return !busy && model && ref && !datasetId && [steps, cfg, seed].every(input => input.validity.valid)
+    return !busy && model && !datasetId && (ref || (lora.value && strength.valueAsNumber !== 0))
+      && [steps, cfg, seed].every(input => input.validity.valid)
       && (!lora.value || (strength.validity.valid && loras.some(entry => entry.file === lora.value)));
+  }
+
+  function captionTraits() {
+    return {hair: hair.value.trim(), eye_colour: eyes.value.trim()};
   }
 
   function refresh() {
     const pending = shots.filter(s => !s.output);
     const chosen = shots.filter(s => s.output && s.selected);
     status.textContent = (20 - pending.length) + '/20 complete · ' + chosen.length + ' selected' + (stopping ? ' · Stopping' : '');
-    file.disabled = library.disabled = busy || started;
+    file.disabled = library.disabled = removeReference.disabled = busy || started;
+    preview.hidden = removeReference.hidden = !ref;
+    lora.disabled = trigger.disabled = hair.disabled = eyes.disabled = busy || !!datasetId;
+    triggerField.hidden = !lora.value;
+    directions.textContent = characterDirections(!!ref, captionTraits());
     start.textContent = started ? 'Generate remaining shots (' + pending.length + ')' : 'Generate 20 shots';
     stop.hidden = !busy || !started || !state.running;
     stop.disabled = stopping;
@@ -216,11 +246,12 @@ function makePanel() {
     try { await api('/api/jobs/' + id + '/cancel', {method: 'POST'}); }
     catch (e) { if (e.status !== 404) toast(e.message, 'error'); }
   }
-  async function generate(shot, original, key, generationSettings) {
+  async function generate(shot, original, key, generationSettings, identity, triggerWord) {
     shot.error = '';
     const {job} = await api('/api/generate', {method: 'POST', body: {
       model_id: model.id, dataset_shot: true, hf_key: key,
-      ref_image_b64: original, prompt: shot.prompt.trim() + '\n' + identity,
+      ...(original ? {ref_image_b64: original} : {}),
+      prompt: [triggerWord, shot.prompt.trim(), identity].filter(Boolean).join('\n'),
       width: shot.width, height: shot.height, ...generationSettings,
     }});
     activeJob = job.id;
@@ -261,12 +292,14 @@ function makePanel() {
       negative_prompt: negative.value,
       loras: lora.value ? [{file: lora.value, strength: strength.valueAsNumber}] : [],
     };
+    const identity = characterDirections(!!ref, captionTraits());
+    const triggerWord = lora.value ? trigger.value.trim() : '';
     busy = started = state.running = true;
     stopping = false; refresh();
     try {
       const key = (await getApiKeys()).hf_key || null;
-      await runSequence(pending, ref.bytes, async (shot, original) => {
-        const output = await generate(shot, original, key, generationSettings);
+      await runSequence(pending, ref?.bytes, async (shot, original) => {
+        const output = await generate(shot, original, key, generationSettings, identity, triggerWord);
         if (shot.output) URL.revokeObjectURL(shot.output.url);
         return output;
       }, () => stopping, refresh);
@@ -280,7 +313,7 @@ function makePanel() {
     try {
       const selected = shots.filter(s => s.output && s.selected);
       const form = new FormData();
-      form.append('manifest', JSON.stringify({name: name.value.trim(), reference: ref.label,
+      form.append('manifest', JSON.stringify({name: name.value.trim(), reference: ref?.label, caption_traits: captionTraits(),
         shots: selected.map(s => ({...s.output.metadata, number: s.number, title: s.title, caption: s.caption.trim()}))}));
       for (const s of selected) form.append('image', s.output.blob, 'shot-' + s.number + '.png');
       const result = await api('/api/datasets/generated/' + batchId, {method: 'POST', body: form});

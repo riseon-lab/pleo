@@ -30,8 +30,8 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(datasets, "DATASETS_DIR"
         patch.object(datasets.moderation, "is_enabled", return_value=False):
     url = "/api/datasets/generated/" + str(uuid4())
 
-    def save(content=png):
-        return client.post(url, data={"manifest": json.dumps(manifest)},
+    def save(content=png, payload=manifest, endpoint=url):
+        return client.post(endpoint, data={"manifest": json.dumps(payload)},
                            files=[("image", ("out.png", content, "image/png"))])
 
     assert save(b"bad").status_code == 400
@@ -50,4 +50,12 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(datasets, "DATASETS_DIR"
     assert item["generation"]["negative_prompt"] == shot["negative_prompt"]
     assert item["generation"]["loras"] == shot["loras"]
     assert client.get(f'/api/datasets/{ds_id}/images/{item["file"]}').content == png
+    lora_manifest = dict(name="LoRA only", shots=[{**shot, "caption": "Headshot with HAZEL EYES."}],
+                         caption_traits={"eye_colour": "hazel", "hair": "dark brown"})
+    response = save(payload=lora_manifest, endpoint="/api/datasets/generated/" + str(uuid4()))
+    response.raise_for_status()
+    dataset = client.get("/api/datasets/" + response.json()["id"]).json()
+    assert dataset["reference"] is None
+    assert dataset["caption_traits"] == lora_manifest["caption_traits"]
+    assert dataset["items"][0]["caption"] == "Headshot with HAZEL EYES.\ndark brown hair"
 print("PASS atomic import, concurrent retries, image bytes, captions, generation metadata")

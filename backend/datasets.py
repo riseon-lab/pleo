@@ -145,8 +145,14 @@ class GeneratedShot(BaseModel):
     loras: list[ShotLora] = Field(default_factory=list)
 
 
+class CaptionTraits(BaseModel):
+    eye_colour: str = Field("", max_length=80)
+    hair: str = Field("", max_length=120)
+
+
 class GeneratedDataset(CreateBody):
-    reference: str = Field(max_length=300)
+    reference: str | None = Field(None, max_length=300)
+    caption_traits: CaptionTraits = Field(default_factory=CaptionTraits)
     shots: list[GeneratedShot] = Field(min_length=1, max_length=20)
 
 
@@ -166,6 +172,7 @@ async def save_generated(batch_id: UUID, request: Request):
         if (len(files) != len(batch.shots) or len({s.number for s in batch.shots}) != len(files)
                 or len({s.job_id for s in batch.shots}) != len(files)):
             raise HTTPException(400, "Expected one unique output per selected shot")
+        traits = batch.caption_traits.model_dump()
         with tempfile.TemporaryDirectory(dir=DATASETS_DIR, prefix=".import-") as temp:
             stage = Path(temp) / ds_id
             images = stage / "images"
@@ -184,10 +191,10 @@ async def save_generated(batch_id: UUID, request: Request):
                 await _check_image_moderation(data)
                 path = images / f"shot-{shot.number:02d}.png"
                 path.write_bytes(data)
-                path.with_suffix(".txt").write_text(shot.caption.strip())
+                path.with_suffix(".txt").write_text(_with_traits(shot.caption.strip(), traits))
                 atomic_write_json(path.with_suffix(".json"), shot.model_dump(exclude={"caption"}))
             meta = {"id": ds_id, "name": batch.name.strip(), "created": time.time(),
-                    "trigger_word": "", "reference": batch.reference}
+                    "trigger_word": "", "reference": batch.reference, "caption_traits": traits}
             atomic_write_json(stage / "meta.json", meta)
             try:
                 stage.rename(dest)
@@ -300,11 +307,6 @@ def apply_trigger(ds_id: str):
         p.write_text(f"{trigger}, {cap}" if cap else trigger)
         changed += 1
     return {"ok": True, "changed": changed}
-
-
-class CaptionTraits(BaseModel):
-    eye_colour: str = Field("", max_length=80)
-    hair: str = Field("", max_length=120)
 
 
 def _trait_tags(traits: dict) -> list[str]:

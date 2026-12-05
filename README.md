@@ -126,6 +126,6 @@ skipping the check.
 
 ### Character LoRA datasets
 
-In **Data Studio → Generate a character dataset**, upload one character photo or reference sheet, or select an image from Assets. Edit the 20 shot prompts and dimensions, then generate the sequence. Each shot uses the original reference. Qwen Image 2.1 accepts the preset sizes of 1440×1440, 1072×1920 and 1920×1072 on its 16-pixel grid.
+In **Data Studio → Generate a character dataset**, choose a Qwen Image 2.1 character LoRA, an optional reference photo or sheet from your device or Assets, or both. Set optional hair and eye colours to guide generation and add the same traits to saved captions. Edit the 20 shot prompts and dimensions, then generate the sequence. Each shot uses the shared LoRA and the original reference when selected. Qwen Image 2.1 accepts the preset sizes of 1440×1440, 1072×1920 and 1920×1072 on its 16-pixel grid.
 
 Keep the tab open until you save. You can cancel the active shot, retry individual failures, or generate the remaining shots. Review each output, edit its caption and uncheck unwanted shots. **Create Dataset** saves your selection in Data Studio with training captions and shot details. Before upgrading an existing installation, install the updated backend requirements (including `python-multipart`) or rebuild the container.

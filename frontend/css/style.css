@@ -435,3 +435,4 @@ pre.output {
 .character-setting-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .character-generation-settings .field { margin: 0; min-width: 0; }
 .character-shared-settings { margin-top: 12px; max-width: 640px; }
+.character-directions { white-space: pre-line; }

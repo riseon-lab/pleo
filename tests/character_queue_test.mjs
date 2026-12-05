@@ -1,6 +1,6 @@
 // Run with node tests/character_queue_test.mjs
 import assert from 'node:assert/strict';
-import {characterShots, runSequence} from '../frontend/js/studio/character-shots.js';
+import {characterDirections, characterShots, runSequence} from '../frontend/js/studio/character-shots.js';
 
 const shots = characterShots();
 assert.deepEqual(shots.map(s => [s.width, s.height]), [
@@ -37,3 +37,11 @@ assert.equal(shot.output, 'replacement');
 assert.equal(shot.selected, false);
 assert.equal(shot.caption, 'Reviewed caption');
 console.log('PASS regeneration preserves caption and selection, with the prior image retained after failure');
+
+const loraDirections = characterDirections(false, {hair: 'dark brown', eye_colour: 'hazel'});
+assert.match(loraDirections, /selected LoRA/);
+assert.match(loraDirections, /Hair colour: dark brown/);
+assert.match(loraDirections, /Eye colour: hazel/);
+assert.doesNotMatch(loraDirections, /reference/);
+assert.match(characterDirections(true, {}), /original reference/);
+console.log('PASS LoRA-only and reference instructions, with optional appearance traits');
