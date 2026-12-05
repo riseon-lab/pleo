@@ -13,9 +13,13 @@ export class ApiError extends Error {
 async function handle(resp) {
   if (resp.status === 401) { onUnauthorized(); throw new ApiError(401, 'Not authenticated'); }
   if (!resp.ok) {
-    let detail = resp.statusText;
-    try { detail = (await resp.json()).detail || detail; } catch { /* not json */ }
-    throw new ApiError(resp.status, detail);
+    let detail = resp.status === 413 ? 'Upload exceeds the server’s request size limit' : resp.statusText || 'Request failed';
+    try {
+      const error = (await resp.json()).detail;
+      if (typeof error === 'string' && error.trim()) detail = error;
+      if (Array.isArray(error)) detail = error.map(e => [e.loc?.join('.'), e.msg].filter(Boolean).join(' ')).join(', ') || detail;
+    } catch { /* Proxies can return an empty body. */ }
+    throw new ApiError(resp.status, detail + ' (HTTP ' + resp.status + ')');
   }
   return resp;
 }

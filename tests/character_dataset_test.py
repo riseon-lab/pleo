@@ -59,3 +59,21 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(datasets, "DATASETS_DIR"
     assert dataset["caption_traits"] == lora_manifest["caption_traits"]
     assert dataset["items"][0]["caption"] == "Headshot with HAZEL EYES.\ndark brown hair"
 print("PASS atomic import, concurrent retries, image bytes, captions, generation metadata")
+
+with tempfile.TemporaryDirectory() as tmp, patch.object(datasets, "DATASETS_DIR", Path(tmp)), \
+        patch.object(datasets.moderation, "is_enabled", return_value=False):
+    url = "/api/datasets/generated/" + str(uuid4())
+    assert client.put(url + "/image", content=b"bad").status_code == 400
+    digest = client.put(url + "/image", content=png).json()["image"]
+    shots = [{**shot, "number": i, "job_id": str(i)} for i in range(1, 21)]
+    batch = {**manifest, "shots": shots, "images": [digest] * 20}
+    assert client.post(url + "/finish", json={**batch, "images": [digest] * 19 + ["0" * 64]}).status_code == 409
+    assert client.get("/api/datasets").json()["datasets"] == []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: client.post(url + "/finish", json=batch), range(2)))
+    assert all(r.status_code == 200 for r in responses), [r.text for r in responses]
+    assert client.put(url + "/image", content=png).json() == {"saved": True}
+    saved, = client.get("/api/datasets").json()["datasets"]
+    assert saved["count"] == saved["captioned"] == 20
+    assert len(list(Path(tmp).iterdir())) == 1
+print("PASS individual uploads, interrupted publish, concurrent retries, and complete 20-shot dataset")

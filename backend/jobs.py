@@ -311,6 +311,8 @@ async def _worker() -> None:
                     "width": job["width"], "height": job["height"], "mime": mime,
                 }
                 if job.get("dataset_shot") and mime == "image/png":
+                    with Image.open(io.BytesIO(media)) as generated:
+                        meta["width"], meta["height"] = generated.size
                     meta.update(
                         negative_prompt=job["negative_prompt"],
                         loras=[{"file": Path(lora["path"]).name, "strength": lora["strength"]}

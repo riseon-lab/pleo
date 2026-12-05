@@ -6,6 +6,7 @@ the pod volume — the trainer needs raw pixels and never holds the user's key.
 The UI states this tradeoff explicitly instead of pretending otherwise.
 """
 import asyncio
+import hashlib
 import io
 import re
 import shutil
@@ -156,6 +157,102 @@ class GeneratedDataset(CreateBody):
     shots: list[GeneratedShot] = Field(min_length=1, max_length=20)
 
 
+def _upload_dir(batch_id: UUID) -> Path:
+    return DATASETS_DIR / f".uploads-{batch_id}"
+
+
+@router.put("/generated/{batch_id}/image")
+async def stage_generated_image(batch_id: UUID, request: Request):
+    if ds_dir(f"character-{batch_id}").is_dir():
+        return {"saved": True}
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, "Shot exceeds the 32 MB image limit")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format != "PNG" or max(image.size) > 2048 or min(image.size) < 64:
+                raise HTTPException(400, "Expected a generated PNG between 64 and 2048 pixels per side")
+            image.verify()
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
+        raise HTTPException(400, "Invalid output PNG")
+    # Failed saves can be retried from the browser draft after this cache expires.
+    cutoff = time.time() - 86400
+    for cached in DATASETS_DIR.glob(".uploads-*"):
+        if cached != _upload_dir(batch_id) and cached.is_dir():
+            try:
+                if cached.stat().st_mtime < cutoff:
+                    shutil.rmtree(cached, ignore_errors=True)
+            except FileNotFoundError:
+                pass
+    folder = _upload_dir(batch_id)
+    digest = hashlib.sha256(data).hexdigest()
+    target = folder / digest
+    if not target.is_file():
+        await _check_image_moderation(bytes(data))
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as temp:
+            temp.write(data)
+        Path(temp.name).replace(target)
+    return {"image": digest}
+
+
+class StagedDataset(GeneratedDataset):
+    images: list[str] = Field(min_length=1, max_length=20)
+
+
+def _write_generated_sidecars(path, shot, traits):
+    path.with_suffix(".txt").write_text(_with_traits(shot.caption.strip(), traits))
+    atomic_write_json(path.with_suffix(".json"), shot.model_dump(exclude={"caption"}))
+
+
+def _publish_generated(stage, dest, ds_id, batch):
+    meta = {"id": ds_id, "name": batch.name.strip(), "created": time.time(),
+            "trigger_word": "", "reference": batch.reference, "caption_traits": batch.caption_traits.model_dump()}
+    atomic_write_json(stage / "meta.json", meta)
+    try:
+        stage.rename(dest)
+    except OSError:
+        if not dest.is_dir():
+            raise
+    return _summary(_meta(ds_id))
+
+
+@router.post("/generated/{batch_id}/finish")
+def finish_generated(batch_id: UUID, batch: StagedDataset):
+    ds_id = f"character-{batch_id}"
+    dest = ds_dir(ds_id)
+    if dest.is_dir():
+        return _summary(_meta(ds_id))
+    if (len(batch.images) != len(batch.shots) or len({s.number for s in batch.shots}) != len(batch.images)
+            or len({s.job_id for s in batch.shots}) != len(batch.images)):
+        raise HTTPException(400, "Expected one output per selected shot")
+    folder = _upload_dir(batch_id)
+    DATASETS_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=DATASETS_DIR, prefix=".import-") as temp:
+        stage = Path(temp) / ds_id
+        images = stage / "images"
+        images.mkdir(parents=True)
+        for shot, digest in zip(batch.shots, batch.images):
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise HTTPException(400, "Invalid uploaded image identifier")
+            path = images / f"shot-{shot.number:02d}.png"
+            try:
+                shutil.copyfile(folder / digest, path)
+            except FileNotFoundError:
+                if dest.is_dir():
+                    return _summary(_meta(ds_id))
+                raise HTTPException(409, f"Shot {shot.number} needs uploading again")
+            with Image.open(path) as image:
+                if image.size != (shot.width, shot.height):
+                    raise HTTPException(400, f"Shot {shot.number} dimensions differ from its generation metadata")
+            _write_generated_sidecars(path, shot, batch.caption_traits.model_dump())
+        result = _publish_generated(stage, dest, ds_id, batch)
+    shutil.rmtree(folder, ignore_errors=True)
+    return result
+
+
 @router.post("/generated/{batch_id}")
 async def save_generated(batch_id: UUID, request: Request):
     ds_id = f"character-{batch_id}"
@@ -191,17 +288,8 @@ async def save_generated(batch_id: UUID, request: Request):
                 await _check_image_moderation(data)
                 path = images / f"shot-{shot.number:02d}.png"
                 path.write_bytes(data)
-                path.with_suffix(".txt").write_text(_with_traits(shot.caption.strip(), traits))
-                atomic_write_json(path.with_suffix(".json"), shot.model_dump(exclude={"caption"}))
-            meta = {"id": ds_id, "name": batch.name.strip(), "created": time.time(),
-                    "trigger_word": "", "reference": batch.reference, "caption_traits": traits}
-            atomic_write_json(stage / "meta.json", meta)
-            try:
-                stage.rename(dest)
-            except OSError:
-                if not dest.is_dir():
-                    raise
-    return _summary(_meta(ds_id))
+                _write_generated_sidecars(path, shot, traits)
+            return _publish_generated(stage, dest, ds_id, batch)
 
 
 @router.get("/{ds_id}")

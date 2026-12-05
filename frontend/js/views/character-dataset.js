@@ -1,3 +1,4 @@
+import { readDraft, writeDraft, clearDraft } from '../studio/character-draft.js';
 import { api, apiBlob } from '../api.js';
 import { bufToB64, decryptJSON } from '../crypto.js';
 import { h, confirmModal, lightbox, toast } from '../ui.js';
@@ -20,7 +21,13 @@ function makePanel() {
   panel.append(h('summary', {}, 'Generate a character dataset'), body);
   const state = {panel, refreshLoras};
   const shots = characterShots();
-  const batchId = crypto.randomUUID();
+  const draftKey = 'pleo-character-batch';
+  const previous = sessionStorage.getItem(draftKey);
+  const batchId = previous || crypto.randomUUID();
+  let restoring = !!previous, restoreFailed = false, writes = Promise.resolve();
+  const dirtyFiles = new Map();
+  const draftNote = h('p', {class: 'muted', role: 'status'});
+  const saveNote = h('p', {role: 'status'});
   let ref, model, busy = false, stopping = false, activeJob, datasetId;
   let loading = false, started = false, loras = [];
   const name = h('input', {type: 'text', value: 'Character study', maxlength: 120, 'aria-label': 'Dataset name'});
@@ -30,7 +37,7 @@ function makePanel() {
   const referenceInfo = h('span', {class: 'muted'});
   const status = h('p', {role: 'status'});
   const makeButton = (label, action) => h('button', {class: 'btn small', onclick: action}, label);
-  const start = makeButton('Generate 20 shots', () => run(shots.filter(s => !s.output)));
+  const start = makeButton('Generate 20 shots', () => run(shots.filter(s => !s.output || s.jobId)));
   const stop = makeButton('Cancel sequence', async () => {
     stopping = true;
     refresh();
@@ -40,6 +47,8 @@ function makePanel() {
   const removeReference = makeButton('Remove reference', () => {
     URL.revokeObjectURL(ref.url);
     ref = undefined;
+    dirtyFiles.set('reference', null);
+    checkpoint();
     file.value = library.value = '';
     preview.removeAttribute('src');
     referenceInfo.textContent = '';
@@ -91,8 +100,12 @@ function makePanel() {
     rows.set(shot, {prompt, width, height, badge, image, selected, caption, review, generateShot, detail});
   }
   const reset = makeButton('Start another dataset', async () => {
-    if (!datasetId && shots.some(s => s.output) &&
+    if (!datasetId && (restoreFailed || shots.some(s => s.output)) &&
         !await confirmModal('Discard this review?', 'Starting another dataset clears the current shots.', 'Discard and start again')) return;
+    await writes;
+    try { await clearDraft(batchId); } catch (e) { toast('Could not clear the draft. ' + e.message, 'error'); return; }
+    window.removeEventListener('beforeunload', protectPendingEdits);
+    sessionStorage.removeItem(draftKey);
     for (const s of shots) if (s.output) URL.revokeObjectURL(s.output.url);
     if (ref) URL.revokeObjectURL(ref.url);
     session = makePanel();
@@ -100,7 +113,7 @@ function makePanel() {
     panel.replaceWith(session.panel);
     session.panel.open = true;
   });
-  body.append(h('p', {class: 'muted'}, 'Choose a character LoRA, add a reference photo or sheet, or use both. Keep this tab open through review and save.'),
+  body.append(h('p', {class: 'muted'}, 'Choose a character LoRA, add a reference photo or sheet, or use both. Completed shots are saved in this browser tab. After a refresh, reopen Data Studio to review them or continue the sequence.'),
     h('div', {class: 'row gap character-controls'}, file, library, preview, referenceInfo, removeReference),
     h('div', {class: 'character-setting-grid character-shared-settings'}, field('Character LoRA', lora), triggerField),
     h('div', {class: 'character-setting-grid character-shared-settings'},
@@ -110,8 +123,8 @@ function makePanel() {
     h('p', {class: 'muted'}, 'Custom dimensions must be 64–2048 pixels in multiples of 16.'),
     h('details', {}, h('summary', {}, 'Instruction appended to every prompt'), directions),
     h('details', {class: 'character-shared-settings'}, h('summary', {}, 'Generation settings for all shots'), settings),
-    h('div', {class: 'row gap character-controls'}, start, stop), status, grid,
-    h('div', {class: 'row gap character-controls'}, h('label', {}, 'Dataset name', name), save, reset));
+    h('div', {class: 'row gap character-controls'}, start, stop), status, draftNote, grid,
+    h('div', {class: 'row gap character-controls'}, h('label', {}, 'Dataset name', name), save, reset), saveNote);
   async function load() {
     loading = true;
     try {
@@ -121,9 +134,9 @@ function makePanel() {
       })]);
       model = models.find(m => m.id === 'qwen-image-2.1' && m.supports_reference_image);
       if (!model) throw new Error('Qwen Image 2.1 with reference support is unavailable.');
-      steps.value = model.defaults.steps;
-      cfg.value = model.defaults.cfg;
-      seed.value = model.defaults.seed;
+      if (!steps.value) steps.value = model.defaults.steps;
+      if (!cfg.value) cfg.value = model.defaults.cfg;
+      if (!seed.value) seed.value = model.defaults.seed;
       for (const a of assets.filter(a => assetMime(a).startsWith('image/'))) {
         const option = h('option', {value: a.id, 'data-mime': assetMime(a)}, a.kind + ' · ' + new Date(a.created * 1000).toLocaleString() + ' · ' + a.id);
         library.append(option);
@@ -149,7 +162,7 @@ function makePanel() {
   }
 
   function onToggle() {
-    if (!panel.open) return;
+    if (!panel.open || restoring) return;
     if (!model && !loading) load();
     refreshLoras();
   }
@@ -178,7 +191,9 @@ function makePanel() {
         await probe.decode();
         const bytes = bufToB64(await blob.arrayBuffer());
         if (ref) URL.revokeObjectURL(ref.url);
-        ref = {url, bytes, label};
+        ref = {url, bytes, label, type: blob.type};
+        dirtyFiles.set('reference', blob);
+        await checkpoint();
       } catch (e) { URL.revokeObjectURL(url); throw e; }
       preview.src = url;
       referenceInfo.textContent = label;
@@ -194,7 +209,7 @@ function makePanel() {
   }
 
   function canGenerate() {
-    return !busy && model && !datasetId && (ref || (lora.value && strength.valueAsNumber !== 0))
+    return !restoring && !restoreFailed && !busy && model && !datasetId && (ref || (lora.value && strength.valueAsNumber !== 0))
       && [steps, cfg, seed].every(input => input.validity.valid)
       && (!lora.value || (strength.validity.valid && loras.some(entry => entry.file === lora.value)));
   }
@@ -204,7 +219,8 @@ function makePanel() {
   }
 
   function refresh() {
-    const pending = shots.filter(s => !s.output);
+    body.inert = restoring;
+    const pending = shots.filter(s => !s.output || s.jobId);
     const chosen = shots.filter(s => s.output && s.selected);
     status.textContent = (20 - pending.length) + '/20 complete · ' + chosen.length + ' selected' + (stopping ? ' · Stopping' : '');
     file.disabled = library.disabled = removeReference.disabled = busy || started;
@@ -218,7 +234,7 @@ function makePanel() {
     name.disabled = busy || !!datasetId;
     save.disabled = busy || (!datasetId && (!chosen.length || !name.value.trim() || chosen.some(s => !s.caption.trim())));
     save.textContent = datasetId ? 'Open Dataset' : 'Create Dataset';
-    reset.hidden = !started || busy;
+    reset.hidden = (!started && !restoreFailed) || busy;
     settings.disabled = busy || !model || !!datasetId;
     strengthField.hidden = !lora.value;
     const ready = canGenerate();
@@ -248,12 +264,14 @@ function makePanel() {
   }
   async function generate(shot, original, key, generationSettings, identity, triggerWord) {
     shot.error = '';
-    const {job} = await api('/api/generate', {method: 'POST', body: {
+    const job = shot.jobId ? {id: shot.jobId} : (await api('/api/generate', {method: 'POST', body: {
       model_id: model.id, dataset_shot: true, hf_key: key,
       ...(original ? {ref_image_b64: original} : {}),
       prompt: [triggerWord, shot.prompt.trim(), identity].filter(Boolean).join('\n'),
       width: shot.width, height: shot.height, ...generationSettings,
-    }});
+    }})).job;
+    shot.jobId = job.id;
+    await checkpoint();
     activeJob = job.id;
     try {
       if (stopping) await cancelJob(job.id);
@@ -273,15 +291,14 @@ function makePanel() {
           const metadata = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(response.headers.get('x-pleo-meta-plain')), c => c.charCodeAt(0))));
           const blob = await response.blob();
           const url = URL.createObjectURL(blob);
-          await api('/api/results/' + j.result_id, {method: 'DELETE'}).catch(() => {});
-          return {blob, url, metadata};
+          return {blob, url, metadata, resultId: j.result_id};
         }
         if (['error', 'blocked', 'cancelled'].includes(j.status)) throw new Error(j.error || j.status);
         shot.status = j.status + (j.progress?.step ? ' ' + j.progress.step + '/' + j.progress.total : '');
         refresh();
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
-    } finally { activeJob = null; }
+    } finally { activeJob = null; delete shot.jobId; }
   }
   async function run(pending) {
     if (!canGenerate() || !pending.length || !pending.every(validShot)) return;
@@ -297,12 +314,22 @@ function makePanel() {
     busy = started = state.running = true;
     stopping = false; refresh();
     try {
+      await checkpoint();
       const key = (await getApiKeys()).hf_key || null;
       await runSequence(pending, ref?.bytes, async (shot, original) => {
         const output = await generate(shot, original, key, generationSettings, identity, triggerWord);
         if (shot.output) URL.revokeObjectURL(shot.output.url);
         return output;
-      }, () => stopping, refresh);
+      }, () => stopping, async shot => {
+        refresh();
+        if (!shot) return;
+        if (shot.status === 'Complete') dirtyFiles.set(String(shot.number), shot.output.blob);
+        const durable = await checkpoint();
+        if (!durable) stopping = true;
+        else if (shot.status === 'Complete') {
+          await api('/api/results/' + shot.output.resultId, {method: 'DELETE'}).catch(() => {});
+        }
+      });
     } catch (e) { toast(e.message, 'error'); }
     finally { stopping = busy = state.running = false; refresh(); }
   }
@@ -312,16 +339,118 @@ function makePanel() {
     busy = true; refresh();
     try {
       const selected = shots.filter(s => s.output && s.selected);
-      const form = new FormData();
-      form.append('manifest', JSON.stringify({name: name.value.trim(), reference: ref?.label, caption_traits: captionTraits(),
-        shots: selected.map(s => ({...s.output.metadata, number: s.number, title: s.title, caption: s.caption.trim()}))}));
-      for (const s of selected) form.append('image', s.output.blob, 'shot-' + s.number + '.png');
-      const result = await api('/api/datasets/generated/' + batchId, {method: 'POST', body: form});
+      const endpoint = '/api/datasets/generated/' + batchId;
+      const images = [];
+      let result;
+      for (const shot of selected) {
+        saveNote.textContent = 'Saving image ' + (images.length + 1) + ' of ' + selected.length + '…';
+        const uploaded = await api(endpoint + '/image', {method: 'PUT', body: shot.output.blob});
+        if (uploaded.saved) {
+          result = await api('/api/datasets/character-' + batchId);
+          break;
+        }
+        if (!uploaded.image) throw new Error('The server did not confirm the image upload.');
+        images.push(uploaded.image);
+      }
+      if (!result) result = await api(endpoint + '/finish', {method: 'POST', body: {
+        name: name.value.trim(), reference: ref?.label, caption_traits: captionTraits(), images,
+        shots: selected.map(s => ({...s.output.metadata, number: s.number, title: s.title, caption: s.caption.trim()})),
+      }});
+      if (result.id !== 'character-' + batchId) throw new Error('The server did not confirm the dataset save.');
       datasetId = result.id;
+      await checkpoint();
+      saveNote.textContent = '';
       toast('Created dataset with ' + result.count + ' images', 'success');
       state.openDataset(datasetId);
-    } catch (e) { toast(e.message, 'error'); }
+    } catch (e) {
+      saveNote.textContent = 'Could not save the dataset. ' + (e.message || 'Connection interrupted.') + ' Your shots are available to retry.';
+      toast(saveNote.textContent, 'error');
+    }
     finally { busy = false; refresh(); }
+  }
+  const controls = {name, steps, cfg, seed, negative, lora, strength, trigger, hair, eyes};
+
+  function protectPendingEdits(event) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  function checkpoint() {
+    if (restoring || restoreFailed) return Promise.resolve(false);
+    const fields = Object.fromEntries(Object.entries(controls).map(([key, input]) => [key, input.value]));
+    const header = {fields, started, datasetId, reference: ref && {label: ref.label, type: ref.type},
+      shots: shots.map(({output, ...shot}) => ({...shot, metadata: output?.metadata}))};
+    const files = [...dirtyFiles];
+    sessionStorage.setItem(draftKey, batchId);
+    draftNote.textContent = 'Saving draft in this browser…';
+    window.addEventListener('beforeunload', protectPendingEdits);
+    const current = writes.then(async () => {
+      try {
+        await writeDraft(batchId, header, files);
+        for (const [key, blob] of files) if (dirtyFiles.get(key) === blob) dirtyFiles.delete(key);
+        if (current === writes) {
+          window.removeEventListener('beforeunload', protectPendingEdits);
+          draftNote.textContent = 'Draft saved in this browser tab.';
+        }
+        return true;
+      } catch (e) {
+        draftNote.textContent = 'Browser could not save this draft. Keep this tab open. ' + (e.message || 'Check available browser storage.');
+        return false;
+      }
+    });
+    writes = current;
+    return current;
+  }
+
+  body.addEventListener('input', event => {
+    if (event.target !== file && event.target !== library) checkpoint();
+  });
+  // Checkbox and select changes fire after input in some browsers.
+  body.addEventListener('change', event => {
+    if (event.target.type === 'checkbox' || event.target === lora) checkpoint();
+  });
+
+  async function restore() {
+    try {
+      const draft = await readDraft(batchId);
+      if (!draft) return;
+      const saved = draft.state;
+      for (const [key, input] of Object.entries(controls)) {
+        if (key === 'lora' && saved.fields.lora) lora.append(h('option', {value: saved.fields.lora}, saved.fields.lora));
+        input.value = saved.fields[key];
+      }
+      if (saved.reference) {
+        const blob = await draft.image('reference', saved.reference.type);
+        ref = {...saved.reference, url: URL.createObjectURL(blob), bytes: bufToB64(await blob.arrayBuffer())};
+        preview.src = ref.url;
+        referenceInfo.textContent = ref.label;
+      }
+      for (const [index, item] of saved.shots.entries()) {
+        const {metadata, ...values} = item;
+        const shot = Object.assign(shots[index], values);
+        const row = rows.get(shot);
+        for (const key of ['prompt', 'width', 'height']) row[key].value = shot[key];
+        if (metadata) {
+          const blob = await draft.image(String(shot.number), 'image/png');
+          shot.output = {blob, metadata, url: URL.createObjectURL(blob)};
+        }
+        if (shot.jobId) shot.status = 'Awaiting reconnect';
+      }
+      started = saved.started;
+      datasetId = saved.datasetId;
+      draftNote.textContent = 'Draft restored from this browser tab.';
+    } catch (e) {
+      restoreFailed = true;
+      draftNote.textContent = 'Could not read the saved draft. Reopen with the original vault key or start another dataset.';
+    } finally {
+      restoring = false;
+      refresh();
+      onToggle();
+    }
+  }
+  if (previous) {
+    panel.open = true;
+    restore();
   }
   refresh();
   return state;

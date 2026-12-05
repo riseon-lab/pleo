@@ -54,6 +54,6 @@ export async function runSequence(shots, original, generate, stopped, update) {
       shot.status = stopped() ? 'Cancelled' : 'Failed';
       shot.error = error.message;
     }
-    update();
+    await update(shot);
   }
 }
