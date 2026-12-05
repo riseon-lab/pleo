@@ -5,6 +5,27 @@ import { getApiKeys } from './settings.js';
 
 const UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
 
+export async function uploadLora(file, onProgress) {
+  if (!file.size) throw new Error('File is empty');
+  const endpoint = '/api/loras/uploads/' + crypto.randomUUID();
+  try {
+    let result;
+    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
+      onProgress(Math.round(offset / file.size * 100));
+      result = await api(endpoint, {
+        method: 'PUT', body: file.slice(offset, offset + UPLOAD_CHUNK_BYTES),
+        headers: {'X-Pleo-Filename': encodeURIComponent(file.name), 'X-Pleo-Offset': offset,
+          'X-Pleo-Total-Size': file.size},
+      });
+    }
+    if (!result?.complete || !result.file) throw new Error('The server did not confirm the LoRA upload.');
+    return result.file;
+  } catch (error) {
+    await api(endpoint, {method: 'DELETE'}).catch(() => {});
+    throw error;
+  }
+}
+
 export async function render(root) {
   let tab = 'local';
   const tabsEl = h('div', { class: 'tabs' },
@@ -35,24 +56,12 @@ export async function render(root) {
         const files = [...input.files];
         upload.disabled = true;
         for (const [index, file] of files.entries()) {
-          const uploadId = crypto.randomUUID();
           try {
-            if (!file.size) throw new Error('File is empty');
-            for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
-              const chunk = file.slice(offset, offset + UPLOAD_CHUNK_BYTES);
-              upload.textContent = `Uploading${files.length > 1 ? ` ${index + 1}/${files.length}` : ''} · ${Math.round(offset / file.size * 100)}%`;
-              await api(`/api/loras/uploads/${uploadId}`, {
-                method: 'PUT', body: chunk,
-                headers: {
-                  'X-Pleo-Filename': encodeURIComponent(file.name),
-                  'X-Pleo-Offset': offset,
-                  'X-Pleo-Total-Size': file.size,
-                },
-              });
-            }
+            await uploadLora(file, percent => {
+              upload.textContent = `Uploading${files.length > 1 ? ` ${index + 1}/${files.length}` : ''} · ${percent}%`;
+            });
             toast(`${file.name} uploaded`, 'success');
           } catch (e) {
-            await api(`/api/loras/uploads/${uploadId}`, { method: 'DELETE' }).catch(() => {});
             toast(`${file.name}: ${e.message}`, 'error');
           }
         }

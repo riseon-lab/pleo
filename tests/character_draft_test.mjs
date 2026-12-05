@@ -22,6 +22,7 @@ try {
   const panel = page.locator('.character-builder');
   const cards = panel.locator('.ds-item');
   const button = name => panel.getByRole('button', {name, exact: true});
+  await panel.getByText('Reference photo or sheet (optional with a LoRA)').click();
   await panel.getByLabel('Upload character reference').setInputFiles(
     fileURLToPath(new URL('../frontend/assets/studio-example.jpg', import.meta.url)));
   await panel.getByText('Generation settings for all shots').click();

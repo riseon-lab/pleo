@@ -3,6 +3,7 @@ import { api, apiBlob } from '../api.js';
 import { bufToB64, decryptJSON } from '../crypto.js';
 import { h, confirmModal, lightbox, toast } from '../ui.js';
 import { assetMime, decryptedAssetURL } from './assets.js';
+import { uploadLora } from './loras.js';
 import { getApiKeys } from './settings.js';
 import { characterDirections, characterShots, runSequence } from '../studio/character-shots.js';
 
@@ -66,6 +67,25 @@ function makePanel() {
   const strength = numberInput(-2, 2, 'any', {value: 1});
   const negative = h('textarea', {maxlength: 8000});
   const lora = h('select', {onchange: refresh}, h('option', {value: ''}, 'None'));
+  const loraFile = h('input', {type: 'file', accept: '.safetensors', hidden: true, 'aria-label': 'Attach LoRA file'});
+  const attach = makeButton('Attach LoRA', () => loraFile.click());
+  loraFile.onchange = async () => {
+    const chosen = loraFile.files[0];
+    if (!chosen || busy || datasetId) return;
+    busy = true;
+    refresh();
+    try {
+      const filename = await uploadLora(chosen, percent => { attach.textContent = 'Uploading · ' + percent + '%'; });
+      await refreshLoras(filename);
+      await checkpoint();
+    } catch (e) { toast(e.message, 'error'); }
+    finally {
+      busy = false;
+      loraFile.value = '';
+      attach.textContent = 'Attach LoRA';
+      refresh();
+    }
+  };
   const strengthField = field('LoRA strength', strength);
   const trigger = h('input', {type: 'text', maxlength: 80});
   const triggerField = field('LoRA trigger word (optional)', trigger);
@@ -113,9 +133,16 @@ function makePanel() {
     panel.replaceWith(session.panel);
     session.panel.open = true;
   });
-  body.append(h('p', {class: 'muted'}, 'Choose a character LoRA, add a reference photo or sheet, or use both. Completed shots are saved in this browser tab. After a refresh, reopen Data Studio to review them or continue the sequence.'),
-    h('div', {class: 'row gap character-controls'}, file, library, preview, referenceInfo, removeReference),
-    h('div', {class: 'character-setting-grid character-shared-settings'}, field('Character LoRA', lora), triggerField),
+  const referencePicker = h('details', {},
+    h('summary', {}, 'Reference photo or sheet (optional with a LoRA)'),
+    h('div', {class: 'row gap character-controls'}, file, library, preview, referenceInfo, removeReference));
+  let assetListRequested = false;
+  referencePicker.ontoggle = () => {
+    if (referencePicker.open && !assetListRequested) loadReferenceAssets();
+  };
+  body.append(h('p', {class: 'muted'}, 'Use a character LoRA, a reference photo or sheet, or both. Completed shots are saved in this browser tab.'),
+    h('div', {class: 'character-setting-grid character-shared-settings'}, field('Character LoRA', lora),
+      h('div', {class: 'row gap'}, attach, loraFile), triggerField), referencePicker,
     h('div', {class: 'character-setting-grid character-shared-settings'},
       field('Hair colour (optional)', hair), field('Eye colour (optional)', eyes)),
     h('p', {class: 'muted'}, 'Colours guide generation and are added to the saved captions. Choose a Qwen Image 2.1 adapter from your ',
@@ -128,15 +155,20 @@ function makePanel() {
   async function load() {
     loading = true;
     try {
-      const [{models}, {assets}] = await Promise.all([api('/api/models'), api('/api/assets').catch(error => {
-        toast('Could not load reference assets. ' + error.message, 'error');
-        return {assets: []};
-      })]);
-      model = models.find(m => m.id === 'qwen-image-2.1' && m.supports_reference_image);
-      if (!model) throw new Error('Qwen Image 2.1 with reference support is unavailable.');
+      const {models} = await api('/api/models');
+      model = models.find(m => m.id === 'qwen-image-2.1');
+      if (!model) throw new Error('Qwen Image 2.1 is unavailable.');
       if (!steps.value) steps.value = model.defaults.steps;
       if (!cfg.value) cfg.value = model.defaults.cfg;
       if (!seed.value) seed.value = model.defaults.seed;
+    } catch (e) { toast(e.message, 'error'); }
+    finally { loading = false; refresh(); }
+  }
+
+  async function loadReferenceAssets() {
+    assetListRequested = true;
+    try {
+      const {assets} = await api('/api/assets');
       for (const a of assets.filter(a => assetMime(a).startsWith('image/'))) {
         const option = h('option', {value: a.id, 'data-mime': assetMime(a)}, a.kind + ' · ' + new Date(a.created * 1000).toLocaleString() + ' · ' + a.id);
         library.append(option);
@@ -144,13 +176,15 @@ function makePanel() {
           if (meta.name) option.textContent = meta.name;
         }).catch(() => {});
       }
-    } catch (e) { toast(e.message, 'error'); }
-    finally { loading = false; refresh(); }
+    } catch (e) {
+      assetListRequested = false;
+      toast('Could not load reference assets. ' + e.message, 'error');
+    }
   }
-  async function refreshLoras() {
+  async function refreshLoras(attachedFile) {
     try {
       ({loras} = await api('/api/loras'));
-      const selected = lora.value;
+      const selected = attachedFile || lora.value;
       lora.replaceChildren(h('option', {value: ''}, 'None'),
         ...loras.map(entry => h('option', {value: entry.file}, entry.label || entry.file)));
       if (selected && !loras.some(entry => entry.file === selected)) {
@@ -158,7 +192,10 @@ function makePanel() {
       }
       lora.value = selected;
       refresh();
-    } catch (e) { toast(e.message, 'error'); }
+    } catch (e) {
+      if (attachedFile) throw e;
+      toast(e.message, 'error');
+    }
   }
 
   function onToggle() {
@@ -225,7 +262,7 @@ function makePanel() {
     status.textContent = (20 - pending.length) + '/20 complete · ' + chosen.length + ' selected' + (stopping ? ' · Stopping' : '');
     file.disabled = library.disabled = removeReference.disabled = busy || started;
     preview.hidden = removeReference.hidden = !ref;
-    lora.disabled = trigger.disabled = hair.disabled = eyes.disabled = busy || !!datasetId;
+    attach.disabled = lora.disabled = trigger.disabled = hair.disabled = eyes.disabled = busy || !!datasetId;
     triggerField.hidden = !lora.value;
     directions.textContent = characterDirections(!!ref, captionTraits());
     start.textContent = started ? 'Generate remaining shots (' + pending.length + ')' : 'Generate 20 shots';
@@ -403,7 +440,7 @@ function makePanel() {
   }
 
   body.addEventListener('input', event => {
-    if (event.target !== file && event.target !== library) checkpoint();
+    if (event.target !== file && event.target !== library && event.target !== loraFile) checkpoint();
   });
   // Checkbox and select changes fire after input in some browsers.
   body.addEventListener('change', event => {
@@ -422,6 +459,7 @@ function makePanel() {
       if (saved.reference) {
         const blob = await draft.image('reference', saved.reference.type);
         ref = {...saved.reference, url: URL.createObjectURL(blob), bytes: bufToB64(await blob.arrayBuffer())};
+        referencePicker.open = true;
         preview.src = ref.url;
         referenceInfo.textContent = ref.label;
       }
