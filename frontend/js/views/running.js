@@ -89,7 +89,7 @@ export async function render(root, workspace = 'create') {
   const prompt = h('textarea', { class: 'main-prompt', placeholder: 'Prompt…', oninput: persist });
   const promptHelp = h('p', { class: 'muted field-help', hidden: true }, 'Describe the action and camera movement. This distilled CFG 1 profile does not use a negative prompt.');
   const promptField = h('label', { class: 'field' }, h('span', {}, swapping ? 'Custom instructions' : 'Prompt'), prompt, promptHelp);
-  const swap = swapping ? characterSwap(params.swapPreset, persist, chooseSourceAsset, () => refFile) : null;
+  const swap = swapping ? characterSwap(params.swapPreset, () => { syncSwapPreset(); persist(); }, chooseSourceAsset, () => refFile) : null;
   const design = car ? carDesign(params.design, persist) : null;
   const negative = h('textarea', { placeholder: 'Negative prompt (optional)', style: 'min-height:48px', oninput: persist });
   const negativeField = h('label', { class: 'field' }, h('span', {}, 'Negative prompt'), negative);
@@ -238,11 +238,16 @@ export async function render(root, workspace = 'create') {
   function syncSourcePreview() {
     previewEmpty.classList.add('swap-source-preview');
     clear(previewEmpty);
-    if (refFile) previewEmpty.append(h('img', {src: refFile.url, alt: 'Source photo'}),
+    if (refFile && swap.usesSource()) previewEmpty.append(h('img', {src: refFile.url, alt: 'Source photo'}),
       h('span', {class: 'studio-example-label'}, 'Source photo'));
-    else previewEmpty.append(h('span', {class: 'muted'}, 'Choose the source photo to edit.'));
+    else previewEmpty.append(h('span', {class: 'muted'}, swap.usesSource()
+      ? 'Choose the source photo to edit.' : 'Add your character, outfit and pose to create a photo.'));
   }
-  if (swapping) syncSourcePreview();
+  function syncSwapPreset() {
+    refField.hidden = !swap.usesSource();
+    genBtn.textContent = swap.usesSource() ? 'Generate edit' : 'Generate photo';
+    syncSourcePreview();
+  }
   const generationMotion = h('div', { class: 'generation-motion', 'aria-hidden': true, hidden: true },
     h('i', {}), h('i', {}), h('i', {}));
   const previewLabel = h('span', { class: 'generation-label', hidden: true }, 'Preparing your image');
@@ -362,7 +367,8 @@ export async function render(root, workspace = 'create') {
     wanInfoDescription.textContent = model.kind === 'img2video' ? '2026 high-noise + low-noise quality checkpoints'
       : model.kind === 'motion2video' ? 'Raw-video performance transfer · 10-step distilled profile'
         : 'Source-guided whole-shot recreation · reference image conditioned';
-    genBtn.textContent = swapping ? 'Generate edit' : isVideo ? 'Generate video' : 'Generate image';
+    if (swap) syncSwapPreset();
+    else genBtn.textContent = isVideo ? 'Generate video' : 'Generate image';
     renderVideoTier();
     renderVideoAspect();
     renderVideoTiming();
@@ -819,10 +825,11 @@ export async function render(root, workspace = 'create') {
         seed: +seed.value,
         loras: enabledLoras.map(l => ({ file: l.file, strength: l.strength })),
       };
-      if ((model.kind === 'edit' || model.supports_reference_image) && refFile) body.ref_image_b64 = refFile.b64;
       if (edit) {
         body.ref_image_b64 = edit.images[0].b64;
         body.extra_images_b64 = edit.images.slice(1).map(image => image.b64);
+      } else if ((model.kind === 'edit' || model.supports_reference_image) && refFile) {
+        body.ref_image_b64 = refFile.b64;
       }
       if (isDriven) body.ref_video_b64 = drivingFile.b64;
       if (isVideo && !liveJobId) {
