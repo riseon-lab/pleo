@@ -90,12 +90,18 @@ check("cross-origin POST still rejected behind proxy", r.status_code == 403, r.t
 # --- models ---
 r = c.get("/api/models", headers=H)
 models = r.json()
-check("single model in mock mode", len(models["models"]) == 1 and models["mock"] is True, r.text[:200])
+check("image and video models available in mock mode",
+      {m["id"] for m in models["models"]} == {"qwen-image-2.1", "wan-2.2-i2v-a14b-lightning"} and
+      models["mock"] is True, r.text[:200])
 qwen21 = next((m for m in models["models"] if m["id"] == "qwen-image-2.1"), None)
 check("Qwen Image 2.1 metadata and sampling defaults", qwen21 and
       qwen21["repo_id"] == "Qwen/Qwen-Image-2.1" and qwen21["kind"] == "txt2img" and
       qwen21["supports_reference_image"] is True and qwen21["defaults"]["steps"] == 40 and
       qwen21["defaults"]["cfg"] == 1 and qwen21["trainable"] is True, str(qwen21))
+wan_model = next((m for m in models["models"] if m["id"] == "wan-2.2-i2v-a14b-lightning"), None)
+check("Wan 2.2 distilled image-to-video metadata", wan_model and wan_model["kind"] == "img2video" and
+      wan_model["defaults"]["steps"] == 4 and wan_model["defaults"]["cfg"] == 1 and
+      wan_model["output_mime"] == "video/mp4", str(wan_model))
 from backend import models_api, proc, runner_manager
 from runners import runner as model_runner
 load_failure = httpx.Response(500, json={"error": "incompatible Wan checkpoint"})
@@ -206,6 +212,29 @@ check("result meta header", meta_hdr["seed"] == 42 and meta_hdr["prompt"] == gen
 png = r.content
 w = int.from_bytes(png[16:20], "big"); hgt = int.from_bytes(png[20:24], "big")
 check("result matches requested resolution", (w, hgt) == (256, 320), f"{w}x{hgt}")
+
+# --- Wan 2.2: a start image produces a mock MP4 ---
+wan_request = {**gen, "model_id": "wan-2.2-i2v-a14b-lightning", "steps": 40, "cfg": 5,
+               "video_tier": "720p", "video_aspect": "9:16", "num_frames": 37, "fps": 12}
+r = c.post("/api/generate", headers=H, json=wan_request)
+check("Wan requires a start image", r.status_code == 400, r.text)
+r = c.post("/api/generate", headers=H, json={**wan_request, "ref_image_b64": base64.b64encode(png).decode()})
+r.raise_for_status()
+wan_job = r.json()["job"]
+check("Wan uses distilled settings and requested framing", wan_job["steps"] == 4 and
+      (wan_job["width"], wan_job["height"], wan_job["num_frames"], wan_job["fps"]) == (720, 1280, 37, 12),
+      str(wan_job))
+for _ in range(60):
+    wan_result = c.get(f"/api/jobs/{wan_job['id']}/status", headers=H).json()
+    if wan_result["status"] in {"done", "cancelled", "error", "blocked"}:
+        break
+    time.sleep(0.5)
+check("Wan mock job completed", wan_result["status"] == "done", str(wan_result))
+if wan_result.get("result_id"):
+    r = c.get(f"/api/results/{wan_result['result_id']}", headers=H)
+    check("Wan result is an MP4", r.status_code == 200 and r.headers.get("content-type") == "video/mp4" and
+          r.content[4:8] == b"ftyp")
+    c.delete(f"/api/results/{wan_result['result_id']}", headers=H)
 
 # --- Qwen Image 2.1: generation and an optional reference use the same model ---
 for reference in (None, base64.b64encode(png).decode()):

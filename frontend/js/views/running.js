@@ -44,7 +44,7 @@ export async function render(root, workspace = 'create') {
   const car = workspace === 'cars';
   const swapping = workspace === 'character-swap';
   const [modelsRes, queueRes] = await Promise.all([api('/api/models'), api('/api/queue')]);
-  const models = swapping ? modelsRes.models.filter(m => m.id === 'qwen-image-2.1') : modelsRes.models;
+  const models = car || swapping ? modelsRes.models.filter(m => m.id === 'qwen-image-2.1') : modelsRes.models;
   if (!models.length) {
     root.append(h('div', { class: 'card' }, h('h2', {}, 'No models configured'), h('p', { class: 'muted' }, 'Add entries to models.json.')));
     return;
@@ -52,7 +52,7 @@ export async function render(root, workspace = 'create') {
   let modelId = getUI().selectedModel;
   if (!models.some(m => m.id === modelId)) {
     modelId = models[0].id;
-    if (!swapping) saveUI({ selectedModel: modelId });
+    if (!car && !swapping) saveUI({ selectedModel: modelId });
   }
   let model = models.find(m => m.id === modelId);
   const draftKey = () => swapping ? 'character-swap:' + modelId : car ? `car:${modelId}` : modelId;
@@ -81,7 +81,12 @@ export async function render(root, workspace = 'create') {
       model = models.find(m => m.id === modelId);
       params = getParams(draftKey(), defaultsOf(model));
       loraStack = normalizeStack(getLoraStack(draftKey()), model.lora_defaults);
-      if (!swapping) saveUI({ selectedModel: modelId });
+      refFile = referenceDrafts.get(draftKey()) || null;
+      refInput.value = videoInput.value = '';
+      refThumb.hidden = !refFile;
+      if (refFile) refThumb.src = refFile.url;
+      else refThumb.removeAttribute('src');
+      if (!car && !swapping) saveUI({ selectedModel: modelId });
       syncInputs();
     },
   }, models.map(m => h('option', { value: m.id, selected: m.id === modelId }, m.name)));
@@ -318,7 +323,7 @@ export async function render(root, workspace = 'create') {
 
   function syncInputs() {
     const isVideo = isVideoKind(model.kind);
-    if (!swapping) saveUI({ selectedModel: modelId, [isVideo ? 'studioVideoModel' : 'studioImageModel']: modelId });
+    if (!car && !swapping) saveUI({ selectedModel: modelId, [isVideo ? 'studioVideoModel' : 'studioImageModel']: modelId });
     const isDriven = isDrivenKind(model.kind);
     const isLockedVideo = model.kind === 'img2video' || model.kind === 'motion2video';
     prompt.value = params.studio && params.studio.mode !== 'manual' ? '' : params.prompt ?? '';

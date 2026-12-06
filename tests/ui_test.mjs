@@ -121,7 +121,12 @@ await page.screenshot({ path: SHOTS + '04-lightbox.png' });
 await page.keyboard.press('Escape');
 
 // Live enlarged previews keep updating and can stop the current Qwen job.
-check('only Qwen Image 2.1 is selectable', await page.locator('#studio-model option').count() === 1 && await page.locator('#studio-model').inputValue() === 'qwen-image-2.1');
+check('Qwen is selected by default and Wan is available', await page.locator('#studio-model').inputValue() === 'qwen-image-2.1' &&
+  await page.locator('#studio-model option[value="wan-2.2-i2v-a14b-lightning"]').count() === 1);
+await page.getByLabel('Model', {exact: true}).selectOption('wan-2.2-i2v-a14b-lightning');
+await page.getByRole('button', {name: 'Generate 5s video', exact: true}).waitFor();
+await page.getByLabel('Model', {exact: true}).selectOption('qwen-image-2.1');
+await page.getByRole('button', {name: 'Generate image', exact: true}).waitFor();
 await page.fill('.grid2 label:has(span:text("Steps")) input', '30');
 await page.getByLabel('Output format', { exact: true }).selectOption('Square 512 × 512');
 await page.getByRole('button', { name: 'Generate image', exact: true }).click();
@@ -166,8 +171,10 @@ check('tile menu closes on outside click', await page.locator('.tile-pop:not([hi
 // ---- models ----
 await navigate('models');
 await page.waitForSelector('.model-card');
-const cards = await page.locator('.model-card').count();
-check('single Qwen Image 2.1 model card', cards === 1 && await page.locator('.model-card h3').textContent() === 'Qwen Image 2.1');
+const modelCards = page.locator('.model-card h3');
+await page.getByRole('heading', {name: 'Wan 2.2 I2V A14B · LightX2V 2026 Quality', exact: true}).waitFor();
+check('Models lists Qwen Image 2.1 and Wan 2.2', (await modelCards.allTextContents()).join('|') ===
+  'Qwen Image 2.1|Wan 2.2 I2V A14B · LightX2V 2026 Quality');
 const chips = await page.locator('.model-card .badge').allTextContents();
 check('mock mode badges shown', chips.some(c => c.includes('mock')), chips.join(','));
 await page.screenshot({ path: SHOTS + '06-models.png' });
