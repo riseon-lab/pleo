@@ -375,3 +375,10 @@ input[type=text], input[type=password], input[type=number], input[type=url], inp
   .orbit-workspace { gap: 14px; }
   .is-studio .view { padding-bottom: 32px; }
 }
+
+.swap-slots { display: grid; gap: 10px; margin-bottom: 10px; }
+.swap-slots:empty { display: none; }
+.swap-slot { display: grid; gap: 8px; min-width: 0; }
+.swap-slot input { max-width: 100%; }
+.orbit-workspace .swap-source-preview { display: grid; place-items: center; }
+.orbit-workspace .swap-source-preview img { object-fit: contain; }

@@ -5,6 +5,8 @@ import { encryptBytes, encryptJSON } from '../crypto.js';
 import { getParams, saveParams, getLoraStack, saveLoraStack, getUI, saveUI } from '../state.js';
 import { h, clear, toast, modal, lightbox, confirmModal, fmtBytes } from '../ui.js';
 import { assetMime, decryptedAssetURL, evictDecryptedAssetURL, saveReferenceAsset } from './assets.js';
+import { uploadLora } from './loras.js';
+import { characterSwap } from '../studio/character-swap.js';
 import { carDesign } from './car-design.js';
 import { icon } from '../studio/icons.js';
 
@@ -38,9 +40,11 @@ const MAX_SOURCE_VIDEO_BYTES = 64 * 1024 * 1024;
 const collectingResults = new Set();
 const referenceDrafts = new Map(); // In-memory references survive switching workspaces.
 
-export async function render(root, car = false) {
+export async function render(root, workspace = 'create') {
+  const car = workspace === 'cars';
+  const swapping = workspace === 'character-swap';
   const [modelsRes, queueRes] = await Promise.all([api('/api/models'), api('/api/queue')]);
-  const models = modelsRes.models;
+  const models = swapping ? modelsRes.models.filter(m => m.id === 'qwen-image-2.1') : modelsRes.models;
   if (!models.length) {
     root.append(h('div', { class: 'card' }, h('h2', {}, 'No models configured'), h('p', { class: 'muted' }, 'Add entries to models.json.')));
     return;
@@ -48,10 +52,10 @@ export async function render(root, car = false) {
   let modelId = getUI().selectedModel;
   if (!models.some(m => m.id === modelId)) {
     modelId = models[0].id;
-    saveUI({ selectedModel: modelId });
+    if (!swapping) saveUI({ selectedModel: modelId });
   }
   let model = models.find(m => m.id === modelId);
-  const draftKey = () => car ? `car:${modelId}` : modelId;
+  const draftKey = () => swapping ? 'character-swap:' + modelId : car ? `car:${modelId}` : modelId;
   let params = getParams(draftKey(), defaultsOf(model));
   let loraStack = normalizeStack(getLoraStack(draftKey()), model.lora_defaults);
   let refFile = referenceDrafts.get(draftKey()) || null;
@@ -77,14 +81,15 @@ export async function render(root, car = false) {
       model = models.find(m => m.id === modelId);
       params = getParams(draftKey(), defaultsOf(model));
       loraStack = normalizeStack(getLoraStack(draftKey()), model.lora_defaults);
-      saveUI({ selectedModel: modelId });
+      if (!swapping) saveUI({ selectedModel: modelId });
       syncInputs();
     },
   }, models.map(m => h('option', { value: m.id, selected: m.id === modelId }, m.name)));
 
   const prompt = h('textarea', { class: 'main-prompt', placeholder: 'Prompt…', oninput: persist });
   const promptHelp = h('p', { class: 'muted field-help', hidden: true }, 'Describe the action and camera movement. This distilled CFG 1 profile does not use a negative prompt.');
-  const promptField = h('label', { class: 'field' }, h('span', {}, 'Prompt'), prompt, promptHelp);
+  const promptField = h('label', { class: 'field' }, h('span', {}, swapping ? 'Custom instructions' : 'Prompt'), prompt, promptHelp);
+  const swap = swapping ? characterSwap(params.swapPreset, persist, chooseSourceAsset, () => refFile) : null;
   const design = car ? carDesign(params.design, persist) : null;
   const negative = h('textarea', { placeholder: 'Negative prompt (optional)', style: 'min-height:48px', oninput: persist });
   const negativeField = h('label', { class: 'field' }, h('span', {}, 'Negative prompt'), negative);
@@ -124,12 +129,13 @@ export async function render(root, car = false) {
     if (refFile?.ownedURL) URL.revokeObjectURL(refFile.url);
     refThumb.hidden = true; refThumb.removeAttribute('src');
     referenceDrafts.delete(draftKey());
-    refFile = null; refLabel.textContent = 'Reference image (optional)'; refInput.value = ''; refClear.hidden = true;
+    refFile = null; swap?.refresh(); if (swapping) syncSourcePreview();
+    refLabel.textContent = swapping ? 'Source photo' : 'Reference image (optional)'; refInput.value = ''; refClear.hidden = true;
     renderVideoSource(); syncAspect();
   } }, 'Clear reference');
   const refField = h('div', { class: 'field', style: 'grid-column:1 / -1' },
     h('label', { class: 'field' }, refLabel, refInput), refThumb, h('div', { class: 'row gap' },
-      h('button', { class: 'btn ghost small', onclick: chooseSourceAsset }, 'Choose from Library'), refClear));
+      h('button', { class: 'btn ghost small', onclick: () => chooseSourceAsset() }, 'Choose from Library'), refClear));
 
   const videoInput = h('input', { type: 'file', accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp', hidden: true, onchange: async () => {
     const f = videoInput.files[0];
@@ -156,7 +162,7 @@ export async function render(root, car = false) {
     videoSourceLabel, videoSourceDrop, videoSourceMeta,
     h('div', { class: 'row gap video-source-actions' },
       chooseImageBtn,
-      h('button', { class: 'btn ghost small', onclick: chooseSourceAsset }, 'Choose from Assets'),
+      h('button', { class: 'btn ghost small', onclick: () => chooseSourceAsset() }, 'Choose from Assets'),
       videoInput));
 
   const drivingInput = h('input', { type: 'file', accept: '.mp4,video/mp4', hidden: true, onchange: async () => {
@@ -229,6 +235,14 @@ export async function render(root, car = false) {
     h('img', { src: car ? '/assets/car-studio.jpg' : '/assets/studio-example.jpg',
       alt: car ? 'Automotive photography example' : 'Editorial portrait example' }),
     h('span', { class: 'studio-example-label' }, 'Example image'));
+  function syncSourcePreview() {
+    previewEmpty.classList.add('swap-source-preview');
+    clear(previewEmpty);
+    if (refFile) previewEmpty.append(h('img', {src: refFile.url, alt: 'Source photo'}),
+      h('span', {class: 'studio-example-label'}, 'Source photo'));
+    else previewEmpty.append(h('span', {class: 'muted'}, 'Choose the source photo to edit.'));
+  }
+  if (swapping) syncSourcePreview();
   const generationMotion = h('div', { class: 'generation-motion', 'aria-hidden': true, hidden: true },
     h('i', {}), h('i', {}), h('i', {}));
   const previewLabel = h('span', { class: 'generation-label', hidden: true }, 'Preparing your image');
@@ -260,12 +274,14 @@ export async function render(root, car = false) {
   const queueCard = h('details', { class: 'studio-queue', id: 'studio-queue' },
     h('summary', {}, icon('stack-2'), 'Queue & recent generations', queueCount),
     h('div', { class: 'queue-body' }, h('div', { class: 'row between' }, h('h3', {}, 'Queue'), clearBtn), queueList));
-  const controls = h('section', { class: 'orbit-controls' }, promptField, design?.element,
-    refField, h('label', { class: 'field' }, h('span', {}, 'Model'), modelSel), loraField, wanControls,
+  const controls = h('section', { class: 'orbit-controls' },
+    ...(swap ? [swap.element, refField, swap.references, loraField, promptField] :
+      [promptField, design?.element, refField, h('label', { class: 'field' }, h('span', {}, 'Model'), modelSel), loraField]),
+    wanControls,
     advanced, h('div', { class: 'studio-command' }, resolutionField, genBtn));
   const badgeHost = h('span', {}, runnerBadge(modelsRes.runner, models));
   root.append(h('div', { class: 'view-head orbit-head' },
-    h('h1', {}, car ? 'Car studio' : 'Create'), badgeHost),
+    h('h1', {}, swapping ? 'Character Swap' : car ? 'Car studio' : 'Create'), badgeHost),
     h('div', { class: 'run-layout orbit-workspace' }, controls, viewer), queueCard);
   syncInputs();
   if (queueRes.current) {
@@ -290,17 +306,18 @@ export async function render(root, car = false) {
       video_seconds: videoSeconds,
       num_frames: videoFrameCount(),
       fps: videoFps,
+      ...(swap ? {swapPreset: swap.preset()} : {}),
       ...(design ? { design: design.values() } : {}),
     });
   }
 
   function syncInputs() {
     const isVideo = isVideoKind(model.kind);
-    saveUI({ selectedModel: modelId, [isVideo ? 'studioVideoModel' : 'studioImageModel']: modelId });
+    if (!swapping) saveUI({ selectedModel: modelId, [isVideo ? 'studioVideoModel' : 'studioImageModel']: modelId });
     const isDriven = isDrivenKind(model.kind);
     const isLockedVideo = model.kind === 'img2video' || model.kind === 'motion2video';
     prompt.value = params.studio && params.studio.mode !== 'manual' ? '' : params.prompt ?? '';
-    prompt.placeholder = car ? 'Describe the car or the changes you want…' : 'Prompt…';
+    prompt.placeholder = swapping ? 'Optional changes or a LoRA trigger word…' : car ? 'Describe the car or the changes you want…' : 'Prompt…';
     negative.value = params.negative ?? '';
     steps.value = params.steps ?? 4;
     cfg.value = params.cfg ?? 1;
@@ -327,7 +344,7 @@ export async function render(root, car = false) {
     resolutionField.hidden = isVideo;
     dimensionFields.hidden = isVideo;
     refField.style.display = model.kind === 'edit' || model.supports_reference_image ? '' : 'none';
-    refLabel.textContent = refFile ? 'Reference · ' + refFile.name : model.supports_reference_image ? 'Reference image (optional)' : 'Reference image (required for edit models)';
+    refLabel.textContent = swapping ? (refFile ? 'Source photo · ' + refFile.name : 'Source photo') : refFile ? 'Reference · ' + refFile.name : model.supports_reference_image ? 'Reference image (optional)' : 'Reference image (required for edit models)';
     refClear.hidden = !refFile || !model.supports_reference_image;
     drivingField.hidden = !isDriven;
     videoSecondsField.hidden = isDriven;
@@ -345,7 +362,7 @@ export async function render(root, car = false) {
     wanInfoDescription.textContent = model.kind === 'img2video' ? '2026 high-noise + low-noise quality checkpoints'
       : model.kind === 'motion2video' ? 'Raw-video performance transfer · 10-step distilled profile'
         : 'Source-guided whole-shot recreation · reference image conditioned';
-    genBtn.textContent = isVideo ? 'Generate video' : 'Generate image';
+    genBtn.textContent = swapping ? 'Generate edit' : isVideo ? 'Generate video' : 'Generate image';
     renderVideoTier();
     renderVideoAspect();
     renderVideoTiming();
@@ -495,14 +512,24 @@ export async function render(root, car = false) {
     };
     refThumb.src = url; refThumb.hidden = false;
     referenceDrafts.set(draftKey(), refFile);
-    refLabel.textContent = 'Reference · ' + name;
+    swap?.refresh();
+    refLabel.textContent = (swapping ? 'Source photo · ' : 'Reference · ') + name;
+    if (swapping) {
+      syncSourcePreview();
+      const scale = Math.min(1, 2048 / Math.max(dimensions.width, dimensions.height));
+      const snap = n => Math.max(64, Math.round(n * scale / 16) * 16);
+      width.value = snap(dimensions.width);
+      height.value = snap(dimensions.height);
+      presetSel.value = PRESETS.find(p => p.w === +width.value && p.h === +height.value)?.label || 'custom';
+      persist();
+    }
     refClear.hidden = !model.supports_reference_image;
     renderVideoSource();
     syncAspect();
     if (save) toast(`${name} saved to Assets (encrypted)`, 'success');
   }
 
-  async function chooseSourceAsset() {
+  async function chooseSourceAsset(accept = setSource) {
     try {
       const { assets } = await api('/api/assets');
       const images = assets.filter(a => SOURCE_MIMES.has(assetMime(a)));
@@ -515,7 +542,7 @@ export async function render(root, car = false) {
           try {
             const url = img.src || await decryptedAssetURL(a.id, assetMime(a));
             const bytes = await (await fetch(url)).arrayBuffer();
-            await setSource(bytes, `asset-${a.id}`, assetMime(a), url);
+            await accept(bytes, `asset-${a.id}`, assetMime(a), url);
             picker.close();
           } catch (e) { toast(`Could not use asset: ${e.message}`, 'error'); }
         } }, img, h('span', { class: 'badge tag' }, a.kind));
@@ -699,6 +726,24 @@ export async function render(root, car = false) {
       ...(isVideo ? [wanStackNote] : []),
       stackList,
       h('h3', { class: 'section-gap' }, 'Library'), libList);
+    if (swapping) {
+      const file = h('input', {type: 'file', accept: '.safetensors', hidden: true});
+      const attach = h('button', {class: 'btn small', onclick: () => file.click()}, 'Attach character LoRA');
+      file.onchange = async () => {
+        const chosen = file.files[0];
+        if (!chosen) return;
+        attach.disabled = true;
+        try {
+          const filename = await uploadLora(chosen, pct => { attach.textContent = 'Uploading · ' + pct + '%'; });
+          loraStack.push({file: filename, enabled: true, strength: 1});
+          loras.push({file: filename, size: chosen.size});
+          persistStack();
+          drawModal();
+        } catch (e) { toast(e.message, 'error'); }
+        finally { attach.disabled = false; attach.textContent = 'Attach character LoRA'; file.value = ''; }
+      };
+      body.append(attach, file);
+    }
     drawModal();
     modal('LoRA stack', body, { wide: true });
   }
@@ -708,7 +753,12 @@ export async function render(root, car = false) {
     const isVideo = isVideoKind(model.kind);
     const isDriven = isDrivenKind(model.kind);
     const enabledLoras = loraStack.filter(l => l.enabled);
-    const requestPrompt = design ? design.prompt(prompt.value, Boolean(refFile)) : prompt.value.trim();
+    let edit;
+    if (swap) {
+      try { edit = swap.request(refFile, enabledLoras, prompt.value); }
+      catch (e) { toast(e.message, 'error'); return; }
+    }
+    const requestPrompt = edit ? edit.prompt : design ? design.prompt(prompt.value, Boolean(refFile)) : prompt.value.trim();
     if (!requestPrompt) { toast(car ? 'Describe your car or choose a design detail first' : 'Enter a prompt first', 'error'); return; }
     if (model.kind === 'edit' && !refFile) { toast('This model needs a reference image', 'error'); return; }
     if (isVideo && !refFile) { toast(model.kind === 'img2video' ? 'Wan needs a start image' : 'This model needs a reference image', 'error'); return; }
@@ -770,6 +820,10 @@ export async function render(root, car = false) {
         loras: enabledLoras.map(l => ({ file: l.file, strength: l.strength })),
       };
       if ((model.kind === 'edit' || model.supports_reference_image) && refFile) body.ref_image_b64 = refFile.b64;
+      if (edit) {
+        body.ref_image_b64 = edit.images[0].b64;
+        body.extra_images_b64 = edit.images.slice(1).map(image => image.b64);
+      }
       if (isDriven) body.ref_video_b64 = drivingFile.b64;
       if (isVideo && !liveJobId) {
         if (resultObjectURL) URL.revokeObjectURL(resultObjectURL);

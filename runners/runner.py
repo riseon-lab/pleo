@@ -727,7 +727,12 @@ def real_generate(params: dict, emit) -> dict:
     if params.get("ref_image_b64"):
         from PIL import Image
         mode = "RGBA" if family == "qwen-image-2.1" else "RGB"
-        kwargs["image"] = Image.open(io.BytesIO(base64.b64decode(params["ref_image_b64"]))).convert(mode)
+        references = [params["ref_image_b64"], *params.get("extra_images_b64", [])]
+        images = []
+        for reference in references:
+            with Image.open(io.BytesIO(base64.b64decode(reference))) as source:
+                images.append(source.convert(mode))
+        kwargs["image"] = images if len(images) > 1 else images[0]
 
     image = pipe(**kwargs).images[0]
     buf = io.BytesIO()

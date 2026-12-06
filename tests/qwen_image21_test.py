@@ -102,6 +102,14 @@ try:
         assert pipe.calls[-1]["image"].mode == "RGBA"
         assert pipe.calls[-1]["image"].getpixel((0, 0))[3] == 128
 
+        ordered = []
+        for n in range(10):
+            ref = io.BytesIO()
+            Image.new("RGB", (64, 64), (n, 2, 3)).save(ref, format="PNG")
+            ordered.append(base64.b64encode(ref.getvalue()).decode())
+        runner.real_generate({**params, "ref_image_b64": ordered[0], "extra_images_b64": ordered[1:]}, events.append)
+        assert [img.getpixel((0, 0))[0] for img in pipe.calls[-1]["image"]] == list(range(10))
+
         runner.CONFIG["model"] = {**model, "family": "qwen-image"}
         runner.real_load()
         assert pipe.device == "cuda", "older model loading stays unchanged"

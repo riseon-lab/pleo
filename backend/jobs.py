@@ -50,6 +50,7 @@ class GenerateBody(BaseModel):
     seed: int = -1
     loras: list[LoraRef] = Field(default_factory=list)
     ref_image_b64: Optional[str] = None  # plaintext, transient, for edit/I2V models
+    extra_images_b64: list[str] = Field(default_factory=list, max_length=9)
     ref_video_b64: Optional[str] = None  # plaintext, transient, for driven video models
     video_tier: Optional[str] = None
     video_aspect: Optional[str] = None
@@ -105,15 +106,17 @@ async def submit(body: GenerateBody):
             })
         else:
             lora_files.append({"path": str(p), "strength": lora.strength})
-    ref_bytes = None
-    if body.ref_image_b64:
+    if body.extra_images_b64 and (model["family"] != "qwen-image-2.1" or not body.ref_image_b64):
+        raise HTTPException(400, "Additional references require a Qwen Image 2.1 source photo")
+    references = []
+    for encoded in ([body.ref_image_b64] if body.ref_image_b64 else []) + body.extra_images_b64:
         try:
-            ref_bytes = base64.b64decode(body.ref_image_b64, validate=True)
+            ref_bytes = base64.b64decode(encoded, validate=True)
         except (ValueError, TypeError):
             raise HTTPException(400, "Invalid reference image base64")
         if len(ref_bytes) > 32 * 1024 * 1024:
             raise HTTPException(413, "Reference image too large")
-        if is_video:
+        if is_video or body.extra_images_b64:
             try:
                 with Image.open(io.BytesIO(ref_bytes)) as image:
                     if image.format not in {"PNG", "JPEG", "WEBP"}:
@@ -131,6 +134,7 @@ async def submit(body: GenerateBody):
             verdict = await asyncio.to_thread(moderation.check_image, ref_bytes)
             if not verdict["allowed"]:
                 raise HTTPException(422, "Reference image blocked by moderation")
+        references.append(ref_bytes)
     video_bytes = None
     if body.ref_video_b64:
         max_video_bytes = int(model.get("video", {}).get("max_source_bytes", 64 * 1024 * 1024))
@@ -195,7 +199,8 @@ async def submit(body: GenerateBody):
         "height": height,
         "seed": body.seed,
         "loras": lora_files,
-        "ref_bytes": ref_bytes,
+        "ref_bytes": references[0] if references else None,
+        "extra_images": references[1:],
         "video_bytes": video_bytes,
     }
     if is_video:
@@ -271,12 +276,17 @@ async def _worker() -> None:
             }
             if job["ref_bytes"]:
                 params["ref_image_b64"] = base64.b64encode(job["ref_bytes"]).decode()
+            if job.get("extra_images"):
+                params["extra_images_b64"] = [base64.b64encode(img).decode() for img in job["extra_images"]]
             if job["video_bytes"]:
                 params["ref_video_b64"] = base64.b64encode(job["video_bytes"]).decode()
             if model["kind"] in VIDEO_KINDS:
                 params.update({"num_frames": job["num_frames"], "fps": job["fps"],
                                "video_tier": job["video_tier"], "video_aspect": job["video_aspect"]})
-            final = await runner_manager.generate(params, on_step)
+            try:
+                final = await runner_manager.generate(params, on_step)
+            finally:
+                del params
             if job.get("cancel_requested"):
                 final = {"type": "cancelled"}
 
@@ -340,7 +350,10 @@ async def _worker() -> None:
                 job["status"] = "error"
                 error = str(final.get("error", "unknown runner error"))
                 if final.get("error_code") == "cuda_oom":
-                    error = f"CUDA out of memory. The video runner was reset; close other GPU workloads or use 480p. {error}"
+                    if model["kind"] not in VIDEO_KINDS:
+                        error = f"CUDA out of memory. Try a smaller output or fewer reference images. {error}"
+                    else:
+                        error = f"CUDA out of memory. The video runner was reset; close other GPU workloads or use 480p. {error}"
                 job["error"] = error[:500]
         except Exception as e:
             job["status"] = "error"
@@ -358,6 +371,7 @@ def _finish(job: dict) -> None:
     global _current
     job.pop("hf_key", None)
     job.pop("ref_bytes", None)
+    job.pop("extra_images", None)
     job.pop("video_bytes", None)
     job.pop("progress", None)
     job.pop("cancel_requested", None)
