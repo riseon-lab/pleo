@@ -34,11 +34,17 @@ const WAN_VIDEO = {
   },
 };
 const SOURCE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const SHEET_ROLES = {
+  outfit: {label: 'Outfit', instruction: 'Match the garments, silhouette, layers, colours, fabric and accessories shown in the sheet.'},
+  style: {label: 'Style', instruction: 'Match the sheet’s visual treatment, including palette, texture, lighting and finish. Follow the prompt for clothing.'},
+  both: {label: 'Outfit and style', instruction: 'Match the sheet’s garments, layers and accessories along with its palette, texture, lighting and finish.'},
+};
 const VIDEO_MIMES = new Set(['video/mp4']);
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_SOURCE_VIDEO_BYTES = 64 * 1024 * 1024;
 const collectingResults = new Set();
 const referenceDrafts = new Map(); // In-memory references survive switching workspaces.
+let styleSheetDraft;
 
 export async function render(root, workspace = 'create') {
   const car = workspace === 'cars';
@@ -71,6 +77,7 @@ export async function render(root, workspace = 'create') {
   let stopRequested = false;
   let liveLightbox = null;
   let disposed = false;
+  let sheetLoading = false;
 
   // ---------- controls ----------
   const modelSel = h('select', {
@@ -141,6 +148,31 @@ export async function render(root, workspace = 'create') {
   const refField = h('div', { class: 'field', style: 'grid-column:1 / -1' },
     h('label', { class: 'field' }, refLabel, refInput), refThumb, h('div', { class: 'row gap' },
       h('button', { class: 'btn ghost small', onclick: () => chooseSourceAsset() }, 'Choose from Library'), refClear));
+
+  const sheetInput = h('input', {type: 'file', accept: [...SOURCE_MIMES].join(','), 'aria-label': 'Style or outfit sheet'});
+  const sheetThumb = h('img', {class: 'reference-thumb', alt: 'Selected style or outfit sheet'});
+  const sheetName = h('span', {class: 'muted', role: 'status'});
+  const sheetRole = h('select', {'aria-label': 'Use sheet for', onchange: persist},
+    Object.entries(SHEET_ROLES).map(([value, role]) => h('option', {value}, role.label)));
+  const sheetRoleField = h('label', {class: 'field'}, h('span', {}, 'Use sheet for'), sheetRole);
+  const chooseSheet = h('button', {class: 'btn ghost small', onclick: () => chooseSourceAsset(
+    (bytes, name, mime) => setStyleSheet(new File([bytes], name, {type: mime})), 'Choose a style or outfit sheet')}, 'Choose sheet from Library');
+  const clearSheet = h('button', {class: 'btn ghost small', onclick: () => {
+    URL.revokeObjectURL(styleSheetDraft.url);
+    styleSheetDraft = undefined;
+    syncStyleSheet();
+  }}, 'Remove sheet');
+  const sheetField = h('div', {class: 'field', hidden: true},
+    h('label', {class: 'field'}, h('span', {}, 'Style or outfit sheet (optional)'), sheetInput),
+    h('div', {class: 'row gap'}, chooseSheet, clearSheet),
+    sheetThumb, sheetName, sheetRoleField);
+  sheetInput.onchange = async () => {
+    const file = sheetInput.files[0];
+    if (!file) return;
+    try { await setStyleSheet(file, true); }
+    catch (e) { toast(`Could not use sheet: ${e.message}`, 'error'); }
+    finally { sheetInput.value = ''; }
+  };
 
   const videoInput = h('input', { type: 'file', accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp', hidden: true, onchange: async () => {
     const f = videoInput.files[0];
@@ -286,7 +318,7 @@ export async function render(root, workspace = 'create') {
     h('div', { class: 'queue-body' }, h('div', { class: 'row between' }, h('h3', {}, 'Queue'), clearBtn), queueList));
   const controls = h('section', { class: 'orbit-controls' },
     ...(swap ? [swap.element, refField, swap.references, loraField, promptField] :
-      [promptField, design?.element, refField, h('label', { class: 'field' }, h('span', {}, 'Model'), modelSel), loraField]),
+      [promptField, design?.element, refField, sheetField, h('label', { class: 'field' }, h('span', {}, 'Model'), modelSel), loraField]),
     wanControls,
     advanced, h('div', { class: 'studio-command' }, resolutionField, genBtn));
   const badgeHost = h('span', {}, runnerBadge(modelsRes.runner, models));
@@ -317,6 +349,7 @@ export async function render(root, workspace = 'create') {
       num_frames: videoFrameCount(),
       fps: videoFps,
       ...(swap ? {swapPreset: swap.preset()} : {}),
+      ...(supportsStyleSheet() ? {sheetRole: sheetRole.value} : {}),
       ...(design ? { design: design.values() } : {}),
     });
   }
@@ -356,6 +389,9 @@ export async function render(root, workspace = 'create') {
     refField.style.display = model.kind === 'edit' || model.supports_reference_image ? '' : 'none';
     refLabel.textContent = swapping ? (refFile ? 'Source photo · ' + refFile.name : 'Source photo') : refFile ? 'Reference · ' + refFile.name : model.supports_reference_image ? 'Reference image (optional)' : 'Reference image (required for edit models)';
     refClear.hidden = !refFile || !model.supports_reference_image;
+    sheetRole.value = Object.hasOwn(SHEET_ROLES, params.sheetRole) ? params.sheetRole : 'outfit';
+    sheetField.hidden = !supportsStyleSheet();
+    if (!sheetField.hidden) syncStyleSheet();
     drivingField.hidden = !isDriven;
     videoSecondsField.hidden = isDriven;
     videoFpsField.hidden = isDriven;
@@ -540,13 +576,53 @@ export async function render(root, workspace = 'create') {
     if (save) toast(`${name} saved to Assets (encrypted)`, 'success');
   }
 
-  async function chooseSourceAsset(accept = setSource) {
+  function supportsStyleSheet() {
+    return !car && !swapping && model.id === 'qwen-image-2.1' && model.supports_reference_image;
+  }
+
+  function syncStyleSheet() {
+    sheetThumb.hidden = sheetRoleField.hidden = clearSheet.hidden = !styleSheetDraft;
+    sheetInput.disabled = chooseSheet.disabled = clearSheet.disabled = sheetLoading;
+    sheetName.textContent = sheetLoading ? 'Loading sheet…' : styleSheetDraft?.name || '';
+    if (styleSheetDraft) sheetThumb.src = styleSheetDraft.url;
+    else sheetThumb.removeAttribute('src');
+  }
+
+  async function setStyleSheet(file, save = false) {
+    if (sheetLoading || disposed) return;
+    const mime = sourceMime(file);
+    if (!SOURCE_MIMES.has(mime)) throw new Error('Choose a JPG, PNG or WebP image');
+    if (file.size > MAX_SOURCE_BYTES) throw new Error('Sheet must be 32 MB or smaller');
+    const url = URL.createObjectURL(file);
+    sheetLoading = true;
+    syncStyleSheet();
+    try {
+      const {width, height} = await imageDimensions(url);
+      if (width * height > 64_000_000) throw new Error('Sheet has too many pixels');
+      const bytes = await file.arrayBuffer();
+      if (save) await saveReferenceAsset(bytes, file.name, mime);
+      if (disposed) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      if (styleSheetDraft) URL.revokeObjectURL(styleSheetDraft.url);
+      styleSheetDraft = {name: file.name, url, b64: bufToB64(bytes)};
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    } finally {
+      sheetLoading = false;
+      syncStyleSheet();
+    }
+  }
+
+  async function chooseSourceAsset(accept = setSource, title) {
     try {
       const { assets } = await api('/api/assets');
       const images = assets.filter(a => SOURCE_MIMES.has(assetMime(a)));
       if (!images.length) return toast('No image assets available', 'error');
       const grid = h('div', { class: 'asset-grid source-asset-grid' });
-      const picker = modal(model.kind === 'img2video' ? 'Choose start image' : 'Choose reference image', grid, { wide: true });
+      const picker = modal(title || (model.kind === 'img2video' ? 'Choose start image' : 'Choose reference image'), grid, { wide: true });
       for (const a of images.slice(0, 60)) {
         const img = h('img', { alt: a.kind, loading: 'lazy' });
         const tile = h('button', { class: 'asset-tile source-asset-tile', onclick: async () => {
@@ -769,8 +845,17 @@ export async function render(root, workspace = 'create') {
       try { edit = swap.request(refFile, enabledLoras, prompt.value); }
       catch (e) { toast(e.message, 'error'); return; }
     }
-    const requestPrompt = edit ? edit.prompt : design ? design.prompt(prompt.value, Boolean(refFile)) : prompt.value.trim();
-    if (!requestPrompt) { toast(car ? 'Describe your car or choose a design detail first' : 'Enter a prompt first', 'error'); return; }
+    const basePrompt = edit ? edit.prompt : design ? design.prompt(prompt.value, Boolean(refFile)) : prompt.value.trim();
+    if (!basePrompt) { toast(car ? 'Describe your car or choose a design detail first' : 'Enter a prompt first', 'error'); return; }
+    if (supportsStyleSheet() && sheetLoading) { toast('Wait for the sheet to finish loading', 'error'); return; }
+    const sheet = supportsStyleSheet() ? styleSheetDraft : undefined;
+    const role = SHEET_ROLES[sheetRole.value];
+    const requestPrompt = sheet ? [
+      basePrompt,
+      refFile && 'Use <image1> as the main reference for the subject or composition described in the prompt.',
+      'Use <image' + (refFile ? 2 : 1) + '> as the ' + role.label.toLowerCase() + ' reference. ' + role.instruction,
+      'Create one coherent image that follows the requested subject, pose and composition. Treat the sheet as a guide and produce a single scene free of panels, labels and swatches.',
+    ].filter(Boolean).join('\n') : basePrompt;
     if (model.kind === 'edit' && !refFile) { toast('This model needs a reference image', 'error'); return; }
     if (isVideo && !refFile) { toast(model.kind === 'img2video' ? 'Wan needs a start image' : 'This model needs a reference image', 'error'); return; }
     if (isDriven && !drivingFile) { toast('This model needs a driving video', 'error'); return; }
@@ -833,6 +918,9 @@ export async function render(root, workspace = 'create') {
       if (edit) {
         body.ref_image_b64 = edit.images[0].b64;
         body.extra_images_b64 = edit.images.slice(1).map(image => image.b64);
+      } else if (sheet) {
+        body.ref_image_b64 = (refFile || sheet).b64;
+        if (refFile) body.extra_images_b64 = [sheet.b64];
       } else if ((model.kind === 'edit' || model.supports_reference_image) && refFile) {
         body.ref_image_b64 = refFile.b64;
       }
