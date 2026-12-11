@@ -165,11 +165,6 @@ def require_auth(request: Request) -> None:
         raise HTTPException(401, "Not authenticated")
 
 
-def valid_token_str(token: str) -> bool:
-    """For SSE, where EventSource cannot set headers (token via query param)."""
-    return _valid_token(token)
-
-
 @router.post("/logout")
 def logout(request: Request):
     header = request.headers.get("authorization", "")

@@ -209,7 +209,7 @@ async function renderDetail(body, dsId, offs) {
         class: 'asset-tile', onclick: async () => {
           try {
             const resp = await apiBlob(`/api/assets/${a.id}/blob`);
-            const plain = await decryptBytes(await resp.arrayBuffer());
+            const plain = await decryptBytes(await resp.arrayBuffer(), 'asset-blob');
             await api(`/api/datasets/${dsId}/images`, { method: 'POST', body: plain, headers: { 'X-Pleo-Filename': `asset-${a.id}.png` } });
             toast('Imported', 'success');
             tile.style.opacity = 0.35;
@@ -217,7 +217,7 @@ async function renderDetail(body, dsId, offs) {
         },
       }, img);
       list.append(tile);
-      apiBlob(`/api/assets/${a.id}/blob`).then(r => r.arrayBuffer()).then(decryptBytes)
+      apiBlob(`/api/assets/${a.id}/blob`).then(r => r.arrayBuffer()).then(buf => decryptBytes(buf, 'asset-blob'))
         .then(p => { img.src = URL.createObjectURL(new Blob([p])); }).catch(() => tile.remove());
     }
   }

@@ -4,7 +4,16 @@
 
 const ENC_INFO = new TextEncoder().encode('pleo-enc-v1');
 const AUTH_INFO = new TextEncoder().encode('pleo-auth-v1');
-const VERSION = 1;
+const LEGACY_VERSION = 1;
+const VERSION = 2;
+
+function buildAad(version, context = '') {
+  const ctx = context ? new TextEncoder().encode(String(context)) : new Uint8Array(0);
+  const aad = new Uint8Array(1 + ctx.length);
+  aad[0] = version;
+  aad.set(ctx, 1);
+  return aad;
+}
 
 async function derive(password, saltB64, iterations) {
   const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
@@ -23,9 +32,11 @@ async function derive(password, saltB64, iterations) {
   return { encKey, authKeyB64 };
 }
 
-async function encrypt(key, data) {
+async function encrypt(key, data, aad = '') {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data));
+  const additionalData = buildAad(VERSION, aad);
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData }, key, data));
   const out = new Uint8Array(1 + 12 + ct.length);
   out[0] = VERSION;
   out.set(iv, 1);
@@ -33,12 +44,20 @@ async function encrypt(key, data) {
   return out.buffer;
 }
 
-async function decrypt(key, data) {
+async function decrypt(key, data, aad = '') {
   const buf = new Uint8Array(data);
-  if (buf[0] !== VERSION) throw new Error('Unknown blob version');
+  if (buf.length < 1 + 12 + 16) throw new Error('Invalid ciphertext');
+  const version = buf[0];
   const iv = buf.slice(1, 13);
   const ct = buf.slice(13);
-  return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+  if (version === VERSION) {
+    const additionalData = buildAad(VERSION, aad);
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData }, key, ct);
+  }
+  if (version === LEGACY_VERSION) {
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+  }
+  throw new Error('Unknown blob version');
 }
 
 self.onmessage = async (e) => {
@@ -48,10 +67,10 @@ self.onmessage = async (e) => {
     if (op === 'derive') {
       result = await derive(e.data.password, e.data.salt, e.data.iterations);
     } else if (op === 'encrypt') {
-      result = await encrypt(e.data.key, e.data.data);
+      result = await encrypt(e.data.key, e.data.data, e.data.aad);
       transfer = [result];
     } else if (op === 'decrypt') {
-      result = await decrypt(e.data.key, e.data.data);
+      result = await decrypt(e.data.key, e.data.data, e.data.aad);
       transfer = [result];
     } else {
       throw new Error('unknown op');

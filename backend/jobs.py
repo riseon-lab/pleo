@@ -9,13 +9,13 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, StreamingResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from . import config, events, moderation, runner_manager
-from .auth import AUTHED, valid_token_str
+from .auth import AUTHED
 from .registry import get_model
 from .util import new_id, path_inside
 
@@ -485,11 +485,7 @@ async def moderate_image(body: ModerateBody):
     return {"enabled": True, **verdict}
 
 
-@router.get("/events")
-async def sse(token: str = Query(...)):
-    # EventSource cannot set an Authorization header, so the session token
-    # arrives as a query parameter and is checked the same way.
-    if not valid_token_str(token):
-        raise HTTPException(401, "Not authenticated")
+@router.get("/events", dependencies=[AUTHED])
+async def sse():
     return StreamingResponse(events.subscribe(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

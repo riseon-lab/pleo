@@ -1163,8 +1163,8 @@ export async function render(root, workspace = 'create') {
         }
       }
       // Encrypt in the browser, upload ciphertext, then discard the server copy.
-      const encMeta = await encryptJSON({ ...meta, mime, saved: Date.now() });
-      const encBlob = await encryptBytes(bytes);
+      const encMeta = await encryptJSON({ ...meta, mime, saved: Date.now() }, 'asset-meta');
+      const encBlob = await encryptBytes(bytes, 'asset-blob');
       const entry = await api('/api/assets', { method: 'POST', body: encBlob, headers: {
         'X-Pleo-Kind': 'generated', 'X-Pleo-Meta': encMeta, 'X-Pleo-Mime': mime,
       } });

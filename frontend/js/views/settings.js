@@ -13,7 +13,7 @@ export async function getApiKeys() {
   if (keysCache) return keysCache;
   try {
     const { blob } = await api('/api/settings/keys');
-    keysCache = blob ? await decryptJSON(blob) : {};
+    keysCache = blob ? await decryptJSON(blob, 'keys') : {};
   } catch (e) {
     throw new Error('Could not read saved API keys. Open Settings and retry.', { cause: e });
   }
@@ -33,7 +33,7 @@ export async function render(root) {
       saveKeys.disabled = true;
       try {
         const updated = { hf_key: hf.value.trim(), civitai_key: civ.value.trim() };
-        await api('/api/settings/keys', { method: 'POST', body: { blob: await encryptJSON(updated) } });
+        await api('/api/settings/keys', { method: 'POST', body: { blob: await encryptJSON(updated, 'keys') } });
         keysCache = updated;
         readWarning?.remove();
         toast('Keys saved (encrypted with your login key)', 'success');

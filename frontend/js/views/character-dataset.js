@@ -172,7 +172,7 @@ function makePanel() {
       for (const a of assets.filter(a => assetMime(a).startsWith('image/'))) {
         const option = h('option', {value: a.id, 'data-mime': assetMime(a)}, a.kind + ' · ' + new Date(a.created * 1000).toLocaleString() + ' · ' + a.id);
         library.append(option);
-        if (a.enc_meta) decryptJSON(a.enc_meta).then(meta => {
+        if (a.enc_meta) decryptJSON(a.enc_meta, 'asset-meta').then(meta => {
           if (meta.name) option.textContent = meta.name;
         }).catch(() => {});
       }

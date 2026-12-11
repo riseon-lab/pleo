@@ -51,26 +51,95 @@ export async function apiBlob(path) {
   return resp;
 }
 
-// ---- SSE bus ----
+// ---- SSE bus (fetch-based so the Bearer token stays in headers, never URLs) ----
 
 const listeners = new Set();
-let source = null;
+let eventsAbort = null;
+let reconnectTimer = null;
 
 export function onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
+function dispatchEventData(raw) {
+  let ev;
+  try { ev = JSON.parse(raw); } catch { return; }
+  for (const fn of listeners) { try { fn(ev); } catch (err) { console.error(err); } }
+}
+
+function waitAbortable(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const onAbort = () => { clearTimeout(reconnectTimer); reconnectTimer = null; resolve(); };
+    signal.addEventListener('abort', onAbort, { once: true });
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+  });
+}
+
 export function connectEvents() {
-  if (source) source.close();
-  const token = getToken();
-  if (!token) return;
-  source = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
-  source.onmessage = (e) => {
-    let ev;
-    try { ev = JSON.parse(e.data); } catch { return; }
-    for (const fn of listeners) { try { fn(ev); } catch (err) { console.error(err); } }
-  };
-  source.onerror = () => { /* EventSource auto-reconnects */ };
+  disconnectEvents();
+  if (!getToken()) return;
+  const ac = new AbortController();
+  eventsAbort = ac;
+
+  (async () => {
+    let retryMs = 2000;
+    while (!ac.signal.aborted) {
+      const token = getToken();
+      if (!token) return;
+      try {
+        const resp = await fetch('/api/events', {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+          cache: 'no-store',
+          signal: ac.signal,
+        });
+        if (resp.status === 401) {
+          if (eventsAbort === ac) disconnectEvents();
+          onUnauthorized();
+          return;
+        }
+        if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        let dataLines = [];
+
+        while (!ac.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf('\n')) !== -1) {
+            const line = buf.slice(0, nl).replace(/\r$/, '');
+            buf = buf.slice(nl + 1);
+            if (line === '') {
+              if (dataLines.length) {
+                dispatchEventData(dataLines.join('\n'));
+                dataLines = [];
+              }
+            } else if (line.startsWith(':')) {
+              // heartbeat / comment
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5));
+            } else if (line.startsWith('retry:')) {
+              const n = Number(line.slice(6).trim());
+              if (Number.isFinite(n) && n >= 500 && n <= 30000) retryMs = n;
+            }
+          }
+        }
+      } catch {
+        // Transient network error or abort; reconnect below unless aborted.
+      }
+      if (ac.signal.aborted) return;
+      await waitAbortable(retryMs, ac.signal);
+    }
+  })();
 }
 
 export function disconnectEvents() {
-  if (source) { source.close(); source = null; }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (eventsAbort) { eventsAbort.abort(); eventsAbort = null; }
 }

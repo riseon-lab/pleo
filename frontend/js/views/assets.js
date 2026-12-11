@@ -14,7 +14,7 @@ export function decryptedAssetURL(assetId, mime = 'image/png') {
   if (urlCache.has(assetId)) return urlCache.get(assetId);
   const pending = (async () => {
     const resp = await apiBlob(`/api/assets/${assetId}/blob`);
-    const plain = await decryptBytes(await resp.arrayBuffer());
+    const plain = await decryptBytes(await resp.arrayBuffer(), 'asset-blob');
     return URL.createObjectURL(new Blob([plain], { type: mime }));
   })();
   urlCache.set(assetId, pending);
@@ -33,8 +33,8 @@ export async function saveReferenceAsset(bytes, name, mime) {
     const mod = await api('/api/moderate', { method: 'POST', body: { image_b64: bufToB64(bytes) } });
     if (mod.enabled && !mod.allowed) throw new Error('blocked by moderation');
   }
-  const encMeta = await encryptJSON({ name, type: mime, uploaded: Date.now() });
-  const enc = await encryptBytes(bytes.slice(0));
+  const encMeta = await encryptJSON({ name, type: mime, uploaded: Date.now() }, 'asset-meta');
+  const enc = await encryptBytes(bytes.slice(0), 'asset-blob');
   return api('/api/assets', { method: 'POST', body: enc, headers: {
     'X-Pleo-Kind': 'reference', 'X-Pleo-Meta': encMeta, 'X-Pleo-Mime': mime,
   } });
@@ -128,7 +128,7 @@ export async function render(root) {
     let metaText = `${a.kind} · ${fmtBytes(a.size)} · ${new Date(a.created * 1000).toLocaleString()}`;
     if (a.enc_meta) {
       try {
-        const meta = await decryptJSON(a.enc_meta);
+        const meta = await decryptJSON(a.enc_meta, 'asset-meta');
         const bits = [meta.prompt, meta.seed != null ? `seed ${meta.seed}` : null,
           meta.steps ? `${meta.steps} steps` : null, meta.cfg != null ? `cfg ${meta.cfg}` : null,
           meta.width ? `${meta.width}×${meta.height}` : null,

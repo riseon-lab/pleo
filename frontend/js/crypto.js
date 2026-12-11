@@ -47,21 +47,21 @@ function needKey() {
   return encKey;
 }
 
-export async function encryptBytes(arrayBuffer) {
-  return call({ op: 'encrypt', key: needKey(), data: arrayBuffer }, [arrayBuffer]);
+export async function encryptBytes(arrayBuffer, aad = '') {
+  return call({ op: 'encrypt', key: needKey(), data: arrayBuffer, aad }, [arrayBuffer]);
 }
 
-export async function decryptBytes(arrayBuffer) {
-  return call({ op: 'decrypt', key: needKey(), data: arrayBuffer }, [arrayBuffer]);
+export async function decryptBytes(arrayBuffer, aad = '') {
+  return call({ op: 'decrypt', key: needKey(), data: arrayBuffer, aad }, [arrayBuffer]);
 }
 
-export async function encryptJSON(obj) {
+export async function encryptJSON(obj, aad = '') {
   const buf = new TextEncoder().encode(JSON.stringify(obj)).buffer;
-  return bufToB64(await encryptBytes(buf));
+  return bufToB64(await encryptBytes(buf, aad));
 }
 
-export async function decryptJSON(b64) {
-  const plain = await decryptBytes(b64ToBuf(b64));
+export async function decryptJSON(b64, aad = '') {
+  const plain = await decryptBytes(b64ToBuf(b64), aad);
   return JSON.parse(new TextDecoder().decode(plain));
 }
 

@@ -20,8 +20,8 @@ function completed(tx) {
 }
 
 export async function writeDraft(id, state, files) {
-  const [db, header, images] = await Promise.all([open(), encryptJSON(state),
-    Promise.all(files.map(async ([key, blob]) => [key, blob && await encryptBytes(await blob.arrayBuffer())]))]);
+  const [db, header, images] = await Promise.all([open(), encryptJSON(state, 'draft-state'),
+    Promise.all(files.map(async ([key, blob]) => [key, blob && await encryptBytes(await blob.arrayBuffer(), 'draft-image')]))]);
   const tx = db.transaction('drafts', 'readwrite');
   const store = tx.objectStore('drafts');
   store.put(header, id + '/state');
@@ -45,10 +45,10 @@ export async function readDraft(id) {
   await completed(tx);
   const entries = new Map(keys.result.map((k, i) => [k.slice(id.length + 1), values.result[i]]));
   if (!entries.has('state')) return null;
-  const state = await decryptJSON(entries.get('state'));
+  const state = await decryptJSON(entries.get('state'), 'draft-state');
   async function image(key, type) {
     if (!entries.has(key)) throw new Error('Draft image missing from this browser');
-    return new Blob([await decryptBytes(entries.get(key))], {type});
+    return new Blob([await decryptBytes(entries.get(key), 'draft-image')], {type});
   }
   return {state, image};
 }

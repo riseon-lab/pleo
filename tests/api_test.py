@@ -165,7 +165,7 @@ stop_sse = threading.Event()
 
 def sse_reader():
     try:
-        with c.stream("GET", f"/api/events?token={token}", timeout=httpx.Timeout(10, read=90)) as r:
+        with c.stream("GET", "/api/events", headers=H, timeout=httpx.Timeout(10, read=90)) as r:
             for line in r.iter_lines():
                 if stop_sse.is_set():
                     return
@@ -174,8 +174,10 @@ def sse_reader():
     except Exception as e:
         print("sse reader ended:", e)
 
-r_bad = c.get("/api/events?token=nope")
+r_bad = c.get("/api/events", headers={"Authorization": "Bearer nope"})
 check("SSE with bad token rejected", r_bad.status_code == 401)
+r_qs = c.get(f"/api/events?token={token}")
+check("SSE query-string token rejected", r_qs.status_code == 401)
 threading.Thread(target=sse_reader, daemon=True).start()
 time.sleep(0.5)
 
