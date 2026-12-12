@@ -86,6 +86,22 @@ export function randomSaltB64() {
   return bufToB64(crypto.getRandomValues(new Uint8Array(16)).buffer);
 }
 
+// 24 unambiguous alphanumeric chars grouped 6-6-6-6 (~140 bits of entropy).
+const KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+
+export function generateStrongKey() {
+  const limit = Math.floor(256 / KEY_ALPHABET.length) * KEY_ALPHABET.length;
+  const chars = [];
+  const buf = new Uint8Array(32);
+  while (chars.length < 24) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && chars.length < 24; i++) {
+      if (buf[i] < limit) chars.push(KEY_ALPHABET[buf[i] % KEY_ALPHABET.length]);
+    }
+  }
+  return [0, 6, 12, 18].map(i => chars.slice(i, i + 6).join('')).join('-');
+}
+
 // ---- IndexedDB (stores the non-extractable CryptoKey object) ----
 
 function openDB() {

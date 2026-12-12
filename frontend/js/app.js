@@ -64,13 +64,64 @@ function authForm({ title, hint, confirm, onSubmit }) {
   const pass = h('input', { type: 'password', placeholder: 'Password', autocomplete: confirm ? 'new-password' : 'current-password' });
   const pass2 = confirm ? h('input', { type: 'password', placeholder: 'Confirm password', autocomplete: 'new-password' }) : null;
   const err = h('p', { class: 'muted', style: 'color:var(--danger);min-height:1.2em', role: 'alert' });
-  const btn = h('button', { class: 'btn', style: 'width:100%' }, title);
+  const btn = h('button', { type: 'submit', class: 'btn', style: 'width:100%' }, title);
+
+  let genUI = null;
+  if (confirm) {
+    const genCode = h('code', { class: 'auth-gen-code' });
+    const copyBtn = h('button', { type: 'button', class: 'auth-aux-btn' }, 'Copy');
+    const genNote = h('p', { class: 'muted auth-gen-note' }, 'Save this key in your password manager — it cannot be recovered.');
+    const genBox = h('div', { class: 'auth-gen-box', hidden: true },
+      h('div', { class: 'auth-gen-top' }, genCode, copyBtn),
+      genNote);
+
+    const copyKey = async (text) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    copyBtn.onclick = () => { if (genCode.textContent) copyKey(genCode.textContent); };
+
+    const genBtn = h('button', {
+      type: 'button',
+      class: 'auth-aux-btn',
+      onclick: async () => {
+        const key = cryp.generateStrongKey();
+        pass.value = key;
+        pass2.value = key;
+        err.textContent = '';
+        genCode.textContent = key;
+        genBox.hidden = false;
+        const copied = await copyKey(key);
+        genNote.textContent = copied
+          ? 'Copied to clipboard — save this key in your password manager before continuing.'
+          : 'Copy and save this key in your password manager — it cannot be recovered.';
+      },
+    }, 'Generate strong key');
+
+    pass.addEventListener('input', () => {
+      if (!genBox.hidden && pass.value !== genCode.textContent) {
+        genBox.hidden = true;
+        genCode.textContent = '';
+      }
+    });
+
+    genUI = h('div', { class: 'auth-gen-wrap' },
+      h('div', { class: 'auth-gen-row' }, genBtn),
+      genBox);
+  }
+
   const form = h('form', {
     onsubmit: async (e) => {
       e.preventDefault();
       err.textContent = '';
       if (!pass.value) return;
-      if (confirm && pass.value.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
+      if (confirm && pass.value.length < 12) { err.textContent = 'Use at least 12 characters, or generate a strong key.'; return; }
       if (confirm && pass.value !== pass2.value) { err.textContent = 'Passwords do not match.'; return; }
       btn.disabled = true;
       btn.textContent = 'Deriving key…';
@@ -81,6 +132,7 @@ function authForm({ title, hint, confirm, onSubmit }) {
     h('p', { class: 'muted' }, hint),
     h('label', { class: 'field' }, pass),
     confirm ? h('label', { class: 'field' }, pass2) : null,
+    genUI,
     err, btn);
   clear(bootBody).append(form);
   pass.focus();
@@ -122,6 +174,7 @@ let currentPath = null;
 let currentCleanup = null;
 
 function enterApp() {
+  clear(bootBody);
   bootEl.style.display = 'none';
   appEl.hidden = false;
   connectEvents();

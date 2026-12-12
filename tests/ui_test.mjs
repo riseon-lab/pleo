@@ -65,7 +65,8 @@ async function setPrompt(value) {
 // ---- signup ----
 await page.goto(BASE);
 await page.waitForSelector('#boot form', { timeout: 10000 });
-check('signup form on first boot', await page.locator('#boot button').textContent() === 'Create account');
+check('signup form on first boot', await page.locator('#boot button.btn').textContent() === 'Create account');
+check('generate strong key option on signup', await page.getByRole('button', { name: 'Generate strong key' }).isVisible());
 await page.fill('input[placeholder="Password"]', 'hunter22hunter22');
 await page.fill('input[placeholder="Confirm password"]', 'hunter22hunter22');
 await page.screenshot({ path: SHOTS + '01-signup.png' });
