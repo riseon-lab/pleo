@@ -44,6 +44,7 @@ const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_SOURCE_VIDEO_BYTES = 64 * 1024 * 1024;
 const collectingResults = new Set();
 const referenceDrafts = new Map(); // In-memory references survive switching workspaces.
+const extraReferenceDrafts = new Map();
 let styleSheetDraft;
 
 export async function render(root, workspace = 'create') {
@@ -65,6 +66,7 @@ export async function render(root, workspace = 'create') {
   let params = getParams(draftKey(), defaultsOf(model));
   let loraStack = normalizeStack(getLoraStack(draftKey()), model.lora_defaults);
   let refFile = referenceDrafts.get(draftKey()) || null;
+  let extraRefs = [...(extraReferenceDrafts.get(draftKey()) || [])];
   let drivingFile = null; // transient plaintext driving video
   let videoTier = params.video_tier || model.defaults?.video_tier || '480p';
   let videoAspect = params.video_aspect || model.defaults?.video_aspect || 'source';
@@ -89,10 +91,8 @@ export async function render(root, workspace = 'create') {
       params = getParams(draftKey(), defaultsOf(model));
       loraStack = normalizeStack(getLoraStack(draftKey()), model.lora_defaults);
       refFile = referenceDrafts.get(draftKey()) || null;
+      extraRefs = [...(extraReferenceDrafts.get(draftKey()) || [])];
       refInput.value = videoInput.value = '';
-      refThumb.hidden = !refFile;
-      if (refFile) refThumb.src = refFile.url;
-      else refThumb.removeAttribute('src');
       if (!car && !swapping) saveUI({ selectedModel: modelId });
       syncInputs();
     },
@@ -132,21 +132,31 @@ export async function render(root, workspace = 'create') {
   function num(attrs) { return h('input', { type: 'number', oninput: persist, ...attrs }); }
 
   const refInput = h('input', { type: 'file', accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp', onchange: async () => {
-    const f = refInput.files[0];
-    if (f) await useSourceFile(f);
+    const files = [...refInput.files];
+    refInput.value = '';
+    if (!files.length) return;
+    for (const f of supportsMultiRef() ? files : files.slice(0, 1)) {
+      await useSourceFile(f);
+    }
   } });
   const refThumb = h('img', { class: 'reference-thumb', alt: 'Selected reference', hidden: !refFile, src: refFile?.url });
+  const refStrip = h('div', { class: 'ref-strip', hidden: true });
   const refLabel = h('span', {}, 'Reference image (required for edit models)');
   const refClear = h('button', { class: 'btn ghost small', type: 'button', hidden: true, onclick: () => {
-    if (refFile?.ownedURL) URL.revokeObjectURL(refFile.url);
-    refThumb.hidden = true; refThumb.removeAttribute('src');
+    for (const r of [refFile, ...extraRefs]) {
+      if (r?.ownedURL && r.url) URL.revokeObjectURL(r.url);
+    }
     referenceDrafts.delete(draftKey());
-    refFile = null; swap?.refresh(); if (swapping) syncSourcePreview();
-    refLabel.textContent = swapping ? 'Source photo' : 'Reference image (optional)'; refInput.value = ''; refClear.hidden = true;
+    extraReferenceDrafts.delete(draftKey());
+    refFile = null;
+    extraRefs = [];
+    swap?.refresh(); if (swapping) syncSourcePreview();
+    refInput.value = '';
+    syncRefs();
     renderVideoSource(); syncAspect();
   } }, 'Clear reference');
   const refField = h('div', { class: 'field', style: 'grid-column:1 / -1' },
-    h('label', { class: 'field' }, refLabel, refInput), refThumb, h('div', { class: 'row gap' },
+    h('label', { class: 'field' }, refLabel, refInput), refThumb, refStrip, h('div', { class: 'row gap' },
       h('button', { class: 'btn ghost small', onclick: () => chooseSourceAsset() }, 'Choose from Library'), refClear));
 
   const sheetInput = h('input', {type: 'file', accept: [...SOURCE_MIMES].join(','), 'aria-label': 'Style or outfit sheet'});
@@ -387,8 +397,7 @@ export async function render(root, workspace = 'create') {
     resolutionField.hidden = isVideo;
     dimensionFields.hidden = isVideo;
     refField.style.display = model.kind === 'edit' || model.supports_reference_image ? '' : 'none';
-    refLabel.textContent = swapping ? (refFile ? 'Source photo · ' + refFile.name : 'Source photo') : refFile ? 'Reference · ' + refFile.name : model.supports_reference_image ? 'Reference image (optional)' : 'Reference image (required for edit models)';
-    refClear.hidden = !refFile || !model.supports_reference_image;
+    syncRefs();
     sheetRole.value = Object.hasOwn(SHEET_ROLES, params.sheetRole) ? params.sheetRole : 'outfit';
     sheetField.hidden = !supportsStyleSheet();
     if (!sheetField.hidden) syncStyleSheet();
@@ -533,7 +542,79 @@ export async function render(root, workspace = 'create') {
     } catch (e) { toast(`Could not use image: ${e.message}`, 'error'); }
   }
 
+  function supportsMultiRef() {
+    return !car && !swapping && model.id === 'qwen-image-2.1' && model.supports_reference_image;
+  }
+
+  function allRefs() {
+    if (!refFile) return [];
+    return supportsMultiRef() ? [refFile, ...extraRefs] : [refFile];
+  }
+
+  function maxUserRefs() {
+    return styleSheetDraft ? 9 : 10;
+  }
+
+  function removeRefAt(index) {
+    const refs = allRefs();
+    const [removed] = refs.splice(index, 1);
+    if (removed?.ownedURL && removed.url) URL.revokeObjectURL(removed.url);
+    refFile = refs[0] || null;
+    extraRefs = refs.slice(1);
+    if (refFile) referenceDrafts.set(draftKey(), refFile);
+    else referenceDrafts.delete(draftKey());
+    if (extraRefs.length) extraReferenceDrafts.set(draftKey(), [...extraRefs]);
+    else extraReferenceDrafts.delete(draftKey());
+    syncRefs();
+    renderVideoSource();
+    syncAspect();
+  }
+
+  function syncRefs() {
+    const multi = supportsMultiRef();
+    const refs = allRefs();
+    refInput.multiple = multi;
+    if (swapping) {
+      refLabel.textContent = refFile ? 'Source photo · ' + refFile.name : 'Source photo';
+    } else if (refs.length > 1) {
+      refLabel.textContent = `References (${refs.length}) · <image1>–<image${refs.length}>`;
+    } else if (refFile) {
+      refLabel.textContent = 'Reference · ' + refFile.name;
+    } else {
+      refLabel.textContent = model.supports_reference_image ? 'Reference image (optional)' : 'Reference image (required for edit models)';
+    }
+    refClear.textContent = refs.length > 1 ? 'Clear references' : 'Clear reference';
+    refClear.hidden = !refs.length || !model.supports_reference_image;
+    if (multi && refs.length) {
+      refThumb.hidden = true;
+      refThumb.removeAttribute('src');
+      clear(refStrip);
+      refs.forEach((r, idx) => {
+        refStrip.append(h('div', { class: 'ref-tile', title: r.name },
+          h('img', { src: r.url, alt: `Reference ${idx + 1}: ${r.name}` }),
+          h('span', { class: 'ref-tile-idx' }, `#${idx + 1}`),
+          h('button', {
+            type: 'button',
+            class: 'ref-tile-rm',
+            'aria-label': `Remove reference ${idx + 1}`,
+            onclick: () => removeRefAt(idx),
+          }, '×')));
+      });
+      refStrip.hidden = false;
+    } else {
+      refStrip.hidden = true;
+      clear(refStrip);
+      refThumb.hidden = !refFile;
+      if (refFile) refThumb.src = refFile.url;
+      else refThumb.removeAttribute('src');
+    }
+  }
+
   async function setSource(bytes, name, mime, existingURL = null, save = false) {
+    const append = supportsMultiRef() && Boolean(refFile);
+    if (append && 1 + extraRefs.length >= maxUserRefs()) {
+      throw new Error(`Up to ${maxUserRefs()} reference images can be attached`);
+    }
     const url = existingURL || URL.createObjectURL(new Blob([bytes], { type: mime }));
     let dimensions;
     try {
@@ -551,16 +632,20 @@ export async function render(root, workspace = 'create') {
       if (!existingURL) URL.revokeObjectURL(url);
       throw e;
     }
-    if (refFile?.ownedURL && refFile.url) URL.revokeObjectURL(refFile.url);
-    refFile = {
+    const item = {
       b64: bufToB64(bytes), name, mime, url,
       width: dimensions.width, height: dimensions.height,
       ownedURL: !existingURL,
     };
-    refThumb.src = url; refThumb.hidden = false;
-    referenceDrafts.set(draftKey(), refFile);
+    if (append) {
+      extraRefs.push(item);
+      extraReferenceDrafts.set(draftKey(), [...extraRefs]);
+    } else {
+      if (refFile?.ownedURL && refFile.url) URL.revokeObjectURL(refFile.url);
+      refFile = item;
+      referenceDrafts.set(draftKey(), refFile);
+    }
     swap?.refresh();
-    refLabel.textContent = (swapping ? 'Source photo · ' : 'Reference · ') + name;
     if (swapping) {
       syncSourcePreview();
       const scale = Math.min(1, 2048 / Math.max(dimensions.width, dimensions.height));
@@ -570,7 +655,7 @@ export async function render(root, workspace = 'create') {
       presetSel.value = PRESETS.find(p => p.w === +width.value && p.h === +height.value)?.label || 'custom';
       persist();
     }
-    refClear.hidden = !model.supports_reference_image;
+    syncRefs();
     renderVideoSource();
     syncAspect();
     if (save) toast(`${name} saved to Assets (encrypted)`, 'success');
@@ -590,6 +675,9 @@ export async function render(root, workspace = 'create') {
 
   async function setStyleSheet(file, save = false) {
     if (sheetLoading || disposed) return;
+    if (!styleSheetDraft && allRefs().length >= 10) {
+      throw new Error('Remove one reference image first (max 10 images including a sheet)');
+    }
     const mime = sourceMime(file);
     if (!SOURCE_MIMES.has(mime)) throw new Error('Choose a JPG, PNG or WebP image');
     if (file.size > MAX_SOURCE_BYTES) throw new Error('Sheet must be 32 MB or smaller');
@@ -849,11 +937,13 @@ export async function render(root, workspace = 'create') {
     if (!basePrompt) { toast(car ? 'Describe your car or choose a design detail first' : 'Enter a prompt first', 'error'); return; }
     if (supportsStyleSheet() && sheetLoading) { toast('Wait for the sheet to finish loading', 'error'); return; }
     const sheet = supportsStyleSheet() ? styleSheetDraft : undefined;
+    const refs = allRefs();
     const role = SHEET_ROLES[sheetRole.value];
     const requestPrompt = sheet ? [
       basePrompt,
-      refFile && 'Use <image1> as the main reference for the subject or composition described in the prompt.',
-      'Use <image' + (refFile ? 2 : 1) + '> as the ' + role.label.toLowerCase() + ' reference. ' + role.instruction,
+      refs.length === 1 && 'Use <image1> as the main reference for the subject or composition described in the prompt.',
+      refs.length > 1 && `Use <image1> through <image${refs.length}> as the main references for the subject or composition described in the prompt.`,
+      'Use <image' + (refs.length + 1) + '> as the ' + role.label.toLowerCase() + ' reference. ' + role.instruction,
       'Create one coherent image that follows the requested subject, pose and composition. Treat the sheet as a guide and produce a single scene free of panels, labels and swatches.',
     ].filter(Boolean).join('\n') : basePrompt;
     if (model.kind === 'edit' && !refFile) { toast('This model needs a reference image', 'error'); return; }
@@ -919,10 +1009,12 @@ export async function render(root, workspace = 'create') {
         body.ref_image_b64 = edit.images[0].b64;
         body.extra_images_b64 = edit.images.slice(1).map(image => image.b64);
       } else if (sheet) {
-        body.ref_image_b64 = (refFile || sheet).b64;
-        if (refFile) body.extra_images_b64 = [sheet.b64];
-      } else if ((model.kind === 'edit' || model.supports_reference_image) && refFile) {
-        body.ref_image_b64 = refFile.b64;
+        body.ref_image_b64 = (refs[0] || sheet).b64;
+        const extras = [...refs.slice(1), ...(refs.length ? [sheet] : [])];
+        if (extras.length) body.extra_images_b64 = extras.map(r => r.b64);
+      } else if ((model.kind === 'edit' || model.supports_reference_image) && refs.length) {
+        body.ref_image_b64 = refs[0].b64;
+        if (refs.length > 1) body.extra_images_b64 = refs.slice(1).map(r => r.b64);
       }
       if (isDriven) body.ref_video_b64 = drivingFile.b64;
       if (isVideo && !liveJobId) {
