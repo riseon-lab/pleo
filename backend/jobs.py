@@ -119,15 +119,17 @@ async def submit(body: GenerateBody):
         if is_video or body.extra_images_b64:
             try:
                 with Image.open(io.BytesIO(ref_bytes)) as image:
-                    if image.format not in {"PNG", "JPEG", "WEBP"}:
-                        raise HTTPException(400, "Reference image must be a valid PNG, JPEG, or WebP")
+                    if image.format not in {"PNG", "JPEG", "MPO", "WEBP", "AVIF", "GIF", "BMP", "TIFF"}:
+                        raise HTTPException(400, f"Unsupported reference image format: {image.format or 'unknown'}")
                     source_width, source_height = image.size
                     if source_width * source_height > 64_000_000:
                         raise HTTPException(413, "Reference image has too many pixels")
-                    image.verify()
+                    image.load()
             except HTTPException:
                 raise
-            except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
+            except Image.DecompressionBombError:
+                raise HTTPException(413, "Reference image has too many pixels")
+            except (UnidentifiedImageError, OSError, ValueError):
                 raise HTTPException(400, "Reference image must be a valid PNG, JPEG, or WebP")
 
         if moderation.is_enabled():
