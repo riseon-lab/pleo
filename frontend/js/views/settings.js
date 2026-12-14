@@ -28,11 +28,22 @@ export async function render(root) {
   const readWarning = keys === null ? h('p', { role: 'alert' }, 'Saved keys could not be read. Reload to retry, or enter both credentials to replace them.') : null;
   const hf = h('input', { type: 'password', placeholder: 'hf_…', value: keys?.hf_key || '', autocomplete: 'off' });
   const civ = h('input', { type: 'password', placeholder: 'Civitai API key', value: keys?.civitai_key || '', autocomplete: 'off' });
+  const r2Endpoint = h('input', { type: 'url', placeholder: 'https://915383348b8d6362b4ad376618331245.r2.cloudflarestorage.com', value: keys?.r2_endpoint || '', autocomplete: 'off' });
+  const r2Bucket = h('input', { type: 'text', placeholder: 'pleo-models', value: keys?.r2_bucket || '', autocomplete: 'off' });
+  const r2Access = h('input', { type: 'password', placeholder: 'R2 Access Key ID', value: keys?.r2_access_key_id || '', autocomplete: 'off' });
+  const r2Secret = h('input', { type: 'password', placeholder: 'R2 Secret Access Key', value: keys?.r2_secret_access_key || '', autocomplete: 'off' });
   const saveKeys = h('button', {
     class: 'btn', onclick: async () => {
       saveKeys.disabled = true;
       try {
-        const updated = { hf_key: hf.value.trim(), civitai_key: civ.value.trim() };
+        const updated = {
+          hf_key: hf.value.trim(),
+          civitai_key: civ.value.trim(),
+          r2_endpoint: r2Endpoint.value.trim(),
+          r2_bucket: r2Bucket.value.trim(),
+          r2_access_key_id: r2Access.value.trim(),
+          r2_secret_access_key: r2Secret.value.trim(),
+        };
         await api('/api/settings/keys', { method: 'POST', body: { blob: await encryptJSON(updated, 'keys') } });
         keysCache = updated;
         readWarning?.remove();
@@ -109,6 +120,14 @@ export async function render(root) {
       h('p', { class: 'muted' }, 'Stored encrypted with your browser-derived key. The server only holds ciphertext; keys are sent transiently when a download needs them.'),
       h('label', { class: 'field' }, h('span', {}, 'Hugging Face token'), hf),
       h('label', { class: 'field' }, h('span', {}, 'Civitai API key'), civ),
+      h('h4', { style: 'margin:18px 0 6px;font-size:13px' }, 'Private R2 mirror (optional)'),
+      h('p', { class: 'muted' }, 'One-click install or mirror model weights + offline wheels using your own private Cloudflare R2 bucket. Can also be set via PLEO_R2_* env vars.'),
+      h('div', { class: 'grid2' },
+        h('label', { class: 'field' }, h('span', {}, 'R2 Endpoint'), r2Endpoint),
+        h('label', { class: 'field' }, h('span', {}, 'R2 Bucket'), r2Bucket)),
+      h('div', { class: 'grid2' },
+        h('label', { class: 'field' }, h('span', {}, 'R2 Access Key ID'), r2Access),
+        h('label', { class: 'field' }, h('span', {}, 'R2 Secret Access Key'), r2Secret)),
       saveKeys),
 
     h('div', { class: 'card section-gap' },

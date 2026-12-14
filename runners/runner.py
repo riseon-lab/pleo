@@ -316,7 +316,11 @@ def real_load():
         pipe = _load_vace(model)
     else:
         dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
-        pipe = DiffusionPipeline.from_pretrained(model["repo_id"], torch_dtype=dtype)
+        local_dir = CONFIG.get("local_model_dir")
+        if local_dir and Path(local_dir).is_dir():
+            pipe = DiffusionPipeline.from_pretrained(local_dir, torch_dtype=dtype, local_files_only=True)
+        else:
+            pipe = DiffusionPipeline.from_pretrained(model["repo_id"], torch_dtype=dtype)
         if torch.cuda.is_available():
             if model["family"] == "qwen-image-2.1":
                 # Encode, denoise and decode sequentially instead of holding
@@ -328,7 +332,7 @@ def real_load():
     STATE["preview_decoder"] = None
     if model["family"] == "qwen-image-2.1":
         try:
-            STATE["preview_decoder"] = _qwen_preview_module().load_decoder()
+            STATE["preview_decoder"] = _qwen_preview_module().load_decoder(CONFIG.get("local_preview_file"))
         except Exception as error:
             print(f"Qwen live preview unavailable; generation can continue: {error}", file=sys.stderr)
     STATE["loaded"] = True

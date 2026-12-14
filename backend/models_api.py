@@ -6,7 +6,7 @@ import threading
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import config, events, runner_manager
+from . import config, events, r2_mirror, runner_manager
 from .auth import AUTHED
 from .envmgr import env_status
 from .registry import all_models, get_model
@@ -65,8 +65,10 @@ def _wanted(source: dict, filename: str) -> bool:
 def _weights_status(model: dict) -> str:
     with _dl_lock:
         dl = _downloads.get(model["id"])
-    if dl and dl["status"] == "downloading":
-        return "downloading"
+    if dl and dl["status"] in ("downloading", "mirroring"):
+        return dl["status"]
+    if r2_mirror.local_weights_ready(model["id"]):
+        return "downloaded"
     if all(_source_ready(source) for source in _sources(model)):
         return "downloaded"
     return "none"
@@ -82,16 +84,25 @@ def list_models():
         out.append({
             **{k: m.get(k) for k in ("id", "name", "family", "kind", "repo_id", "defaults", "notes", "trainable", "dim_multiple", "video", "distilled_experts", "lora_defaults", "output_mime", "supports_reference_image")},
             "weights": _weights_status(m),
-            "download": {k: dl.get(k) for k in ("progress", "detail")} if dl else None,
+            "weights_source": "r2" if r2_mirror.local_weights_ready(m["id"]) else None,
+            "download": {k: dl.get(k) for k in ("progress", "detail", "status")} if dl else None,
             "env": env_status(m["id"])["status"] if not config.MOCK else "mock",
             "running": runner["model_id"] == m["id"] and runner["status"] in ("starting", "loading", "ready", "busy"),
             "runner_status": runner["status"] if runner["model_id"] == m["id"] else None,
         })
-    return {"models": out, "mock": config.MOCK, "runner": runner}
+    return {"models": out, "mock": config.MOCK, "runner": runner, "r2_env_configured": r2_mirror.env_configured()}
 
 
 class DownloadBody(BaseModel):
     hf_key: str | None = None  # decrypted client-side, transient
+
+
+class R2MirrorBody(BaseModel):
+    endpoint: str | None = None
+    bucket: str | None = None
+    access_key_id: str | None = None
+    secret_access_key: str | None = None
+    hf_key: str | None = None
 
 
 def _download_worker(model: dict, token: str | None) -> None:
@@ -160,11 +171,80 @@ def _poll_progress(model: dict, token: str | None) -> None:
 def download_weights(model_id: str, body: DownloadBody):
     model = get_model(model_id)
     with _dl_lock:
-        if _downloads.get(model_id, {}).get("status") == "downloading":
-            raise HTTPException(409, "Download already in progress")
+        if _downloads.get(model_id, {}).get("status") in ("downloading", "mirroring"):
+            raise HTTPException(409, "Transfer already in progress")
         _downloads[model_id] = {"status": "downloading", "progress": 0, "detail": ""}
     threading.Thread(target=_download_worker, args=(model, body.hf_key), daemon=True).start()
     threading.Thread(target=_poll_progress, args=(model, body.hf_key), daemon=True).start()
+    return {"ok": True}
+
+
+def _r2_worker(model: dict, r2_cfg: dict[str, str], mode: str, hf_key: str | None = None) -> None:
+    model_id = model["id"]
+    active_status = "downloading" if mode == "install" else "mirroring"
+
+    def on_progress(p: dict) -> None:
+        with _dl_lock:
+            if model_id in _downloads:
+                _downloads[model_id]["progress"] = p["progress"]
+                _downloads[model_id]["detail"] = p["stage"]
+        events.publish({
+            "type": "model_download",
+            "model_id": model_id,
+            "status": active_status,
+            "progress": p["progress"],
+            "bytes": p["bytes"],
+            "total_bytes": p["total_bytes"],
+            "detail": p["stage"],
+        })
+
+    try:
+        events.publish({"type": "model_download", "model_id": model_id, "status": active_status, "progress": 0})
+        if mode == "install":
+            r2_mirror.install_model_from_r2(model, r2_cfg, on_progress=on_progress)
+        else:
+            r2_mirror.push_model_to_r2(model, r2_cfg, on_progress=on_progress, hf_key=hf_key)
+        with _dl_lock:
+            _downloads.pop(model_id, None)
+        events.publish({"type": "model_download", "model_id": model_id, "status": "done", "progress": 100, "mode": mode})
+    except Exception as e:
+        msg = str(e)[:300]
+        with _dl_lock:
+            _downloads[model_id] = {"status": "error", "progress": 0, "detail": msg}
+        events.publish({"type": "model_download", "model_id": model_id, "status": "error", "detail": msg, "mode": mode})
+
+
+@router.post("/{model_id}/r2/install")
+def r2_install(model_id: str, body: R2MirrorBody):
+    model = get_model(model_id)
+    if model.get("distilled_experts"):
+        raise HTTPException(400, "R2 mirror is currently supported for standard Diffusers models (e.g. Qwen Image 2.1)")
+    try:
+        r2_cfg = r2_mirror.resolve_r2_config(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    with _dl_lock:
+        if _downloads.get(model_id, {}).get("status") in ("downloading", "mirroring"):
+            raise HTTPException(409, "Transfer already in progress")
+        _downloads[model_id] = {"status": "downloading", "progress": 0, "detail": "Starting R2 install…"}
+    threading.Thread(target=_r2_worker, args=(model, r2_cfg, "install"), daemon=True).start()
+    return {"ok": True}
+
+
+@router.post("/{model_id}/r2/mirror")
+def r2_mirror_push(model_id: str, body: R2MirrorBody):
+    model = get_model(model_id)
+    if model.get("distilled_experts"):
+        raise HTTPException(400, "R2 mirror is currently supported for standard Diffusers models (e.g. Qwen Image 2.1)")
+    try:
+        r2_cfg = r2_mirror.resolve_r2_config(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    with _dl_lock:
+        if _downloads.get(model_id, {}).get("status") in ("downloading", "mirroring"):
+            raise HTTPException(409, "Transfer already in progress")
+        _downloads[model_id] = {"status": "mirroring", "progress": 0, "detail": "Starting R2 mirror…"}
+    threading.Thread(target=_r2_worker, args=(model, r2_cfg, "mirror", body.hf_key), daemon=True).start()
     return {"ok": True}
 
 
@@ -188,7 +268,7 @@ async def stop():
 async def delete_weights(model_id: str):
     get_model(model_id)
     with _dl_lock:
-        if _downloads.get(model_id, {}).get("status") == "downloading":
+        if _downloads.get(model_id, {}).get("status") in ("downloading", "mirroring"):
             raise HTTPException(409, "Stop the download before deleting its weights")
         try:
             removed = await runner_manager.delete_weights(model_id)

@@ -19,6 +19,8 @@ DATA_DIR = _default_data_dir()
 ASSETS_DIR = DATA_DIR / "assets"
 LORAS_DIR = DATA_DIR / "loras"
 ENVS_DIR = DATA_DIR / "envs"
+MODELS_DIR = DATA_DIR / "models"
+WHEELS_DIR = DATA_DIR / "wheels"
 HF_CACHE_DIR = DATA_DIR / "hf-cache"
 MODERATION_DIR = DATA_DIR / "moderation"
 TMP_DIR = DATA_DIR / "tmp"
@@ -41,7 +43,7 @@ MAX_IMAGE_ASSET_BYTES = 64 * 1024 * 1024
 MAX_VIDEO_ASSET_BYTES = 128 * 1024 * 1024
 
 def ensure_dirs() -> None:
-    for d in (DATA_DIR, ASSETS_DIR, LORAS_DIR, ENVS_DIR, HF_CACHE_DIR, MODERATION_DIR, TMP_DIR):
+    for d in (DATA_DIR, ASSETS_DIR, LORAS_DIR, ENVS_DIR, MODELS_DIR, WHEELS_DIR, HF_CACHE_DIR, MODERATION_DIR, TMP_DIR):
         d.mkdir(parents=True, exist_ok=True)
     # Model weights are cached under the persistent data dir so they survive
     # pod restarts and can be deleted per-model from the UI.

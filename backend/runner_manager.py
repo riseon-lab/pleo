@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 import httpx
 
-from . import config, events
+from . import config, events, r2_mirror
 from .envmgr import env_status, python_path
 from .proc import response_error, runner_env
 from .registry import get_model
@@ -68,11 +68,15 @@ async def start_runner(model_id: str, hf_key: Optional[str] = None) -> None:
             python = str(python_path(model_id))
 
         runner_cfg = config.TMP_DIR / f"runner-{model_id}.json"
+        local_dir = r2_mirror.local_model_dir(model_id) if r2_mirror.local_weights_ready(model_id) else None
+        local_preview = r2_mirror.local_preview_file(model_id)
         runner_cfg.write_text(json.dumps({
             "model": model,
             "mock": config.MOCK,
             "hf_home": str(config.HF_CACHE_DIR),
             "loras_dir": str(config.LORAS_DIR),
+            "local_model_dir": str(local_dir) if local_dir else None,
+            "local_preview_file": str(local_preview) if local_preview else None,
             # Leave ample room for the browser's encryption envelope.
             "max_output_bytes": config.MAX_VIDEO_ASSET_BYTES - 1024 * 1024,
         }))
@@ -221,6 +225,10 @@ async def delete_weights(model_id: str) -> bool:
             removed = False
             for repo_id in repos:
                 d = hub_cache_dir_for(repo_id)
+                if d.exists():
+                    shutil.rmtree(d)
+                    removed = True
+            for d in (r2_mirror.local_model_dir(model_id), r2_mirror.local_preview_dir(model_id)):
                 if d.exists():
                     shutil.rmtree(d)
                     removed = True

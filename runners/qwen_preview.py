@@ -41,8 +41,8 @@ class SuperBlock(nn.Module):
         return self.conv(x) + x
 
 
-def load_decoder():
-    from huggingface_hub import hf_hub_download
+def load_decoder(local_path=None):
+    from pathlib import Path
     from safetensors.torch import load_file
 
     decoder = nn.Sequential(
@@ -51,7 +51,11 @@ def load_decoder():
         SuperBlock(128), SuperBlock(128), SuperBlock(128), nn.Upsample(scale_factor=2), conv(128, 64, bias=False),
         Block(64), Block(64), Block(64), nn.Upsample(scale_factor=2), conv(64, 64, bias=False),
         Block(64), conv(64, 16), nn.PixelShuffle(2))
-    path = hf_hub_download(MODEL_ID, "taeqi2_1_tinier.safetensors", revision=REVISION, etag_timeout=5)
+    if local_path and Path(local_path).is_file():
+        path = local_path
+    else:
+        from huggingface_hub import hf_hub_download
+        path = hf_hub_download(MODEL_ID, "taeqi2_1_tinier.safetensors", revision=REVISION, etag_timeout=5)
     state = {}
     for key, value in load_file(path).items():
         if key.startswith("decoder.layers."):

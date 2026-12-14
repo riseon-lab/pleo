@@ -74,18 +74,40 @@ def _create_env_worker(model: dict) -> None:
             [sys.executable, "-m", "venv", "--system-site-packages", str(d)],
             check=True, capture_output=True, timeout=300,
         )
-        _set_state(model_id, "installing", "upgrading pip")
-        _run_pip(model_id, "install", "--upgrade", "pip")
+        wheels_dir = config.WHEELS_DIR / model_id
+        offline = wheels_dir.is_dir() and any(wheels_dir.glob("*.whl"))
         reqs = config.ROOT / "runners" / "reqs" / model["reqs"]
-        if reqs.exists():
-            _set_state(model_id, "installing", f"pip install -r {reqs.name}")
-            _run_pip(model_id, "install", "-r", str(reqs))
+        if offline and reqs.exists():
+            _set_state(model_id, "installing", f"offline pip install -r {reqs.name}")
+            _run_pip(model_id, "install", "--no-index", "--find-links", str(wheels_dir), "-r", str(reqs))
+        else:
+            _set_state(model_id, "installing", "upgrading pip")
+            _run_pip(model_id, "install", "--upgrade", "pip")
+            if reqs.exists():
+                _set_state(model_id, "installing", f"pip install -r {reqs.name}")
+                _run_pip(model_id, "install", "-r", str(reqs))
         (d / ".pleo-ready").touch()
         with _lock:
             _states.pop(model_id, None)
         events.publish({"type": "env", "model_id": model_id, "status": "ready", "detail": ""})
     except Exception as e:
         _set_state(model_id, "error", str(e)[:300])
+
+
+def install_env_sync(model: dict) -> None:
+    """Synchronous env installer used by one-click R2 restore."""
+    model_id = model["id"]
+    status = env_status(model_id)["status"]
+    if status == "ready":
+        return
+    if status in ("creating", "installing"):
+        raise RuntimeError("Environment install already in progress")
+    if env_dir(model_id).exists():
+        shutil.rmtree(env_dir(model_id))
+    _create_env_worker(model)
+    final = env_status(model_id)
+    if final["status"] != "ready":
+        raise RuntimeError(final.get("detail") or "Environment install failed")
 
 
 @router.get("")
