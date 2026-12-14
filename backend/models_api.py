@@ -1,6 +1,9 @@
 """Models page API: weight download (HF snapshot), status, launch/stop,
 delete weights."""
 import fnmatch
+import os
+import subprocess
+import sys
 import threading
 
 from fastapi import APIRouter, HTTPException
@@ -105,9 +108,39 @@ class R2MirrorBody(BaseModel):
     hf_key: str | None = None
 
 
+_hf_transfer_lock = threading.Lock()
+_hf_transfer_checked = False
+
+
+def _enable_hf_transfer() -> None:
+    """Install (if missing) and enable Rust-backed hf_transfer for 10x faster HF pulls."""
+    global _hf_transfer_checked
+    with _hf_transfer_lock:
+        if not _hf_transfer_checked:
+            _hf_transfer_checked = True
+            try:
+                import hf_transfer  # noqa: F401
+            except ImportError:
+                try:
+                    subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "--quiet", "hf-transfer"],
+                        check=True, capture_output=True, timeout=120,
+                    )
+                except Exception:
+                    return
+    try:
+        import hf_transfer  # noqa: F401
+        import huggingface_hub.constants as hf_const
+        os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+        hf_const.HF_HUB_ENABLE_HF_TRANSFER = True
+    except Exception:
+        pass
+
+
 def _download_worker(model: dict, token: str | None) -> None:
     model_id = model["id"]
     try:
+        _enable_hf_transfer()
         from huggingface_hub import snapshot_download
         events.publish({"type": "model_download", "model_id": model_id, "status": "downloading", "progress": 0})
         for source in _sources(model):
@@ -217,8 +250,6 @@ def _r2_worker(model: dict, r2_cfg: dict[str, str], mode: str, hf_key: str | Non
 @router.post("/{model_id}/r2/install")
 def r2_install(model_id: str, body: R2MirrorBody):
     model = get_model(model_id)
-    if model.get("distilled_experts"):
-        raise HTTPException(400, "R2 mirror is currently supported for standard Diffusers models (e.g. Qwen Image 2.1)")
     try:
         r2_cfg = r2_mirror.resolve_r2_config(body.model_dump())
     except ValueError as e:
@@ -234,8 +265,6 @@ def r2_install(model_id: str, body: R2MirrorBody):
 @router.post("/{model_id}/r2/mirror")
 def r2_mirror_push(model_id: str, body: R2MirrorBody):
     model = get_model(model_id)
-    if model.get("distilled_experts"):
-        raise HTTPException(400, "R2 mirror is currently supported for standard Diffusers models (e.g. Qwen Image 2.1)")
     try:
         r2_cfg = r2_mirror.resolve_r2_config(body.model_dump())
     except ValueError as e:

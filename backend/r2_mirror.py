@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -393,7 +394,32 @@ def _prepare_wheels(model: dict) -> list[Path]:
     return wheels
 
 
-def _collect_dir_files(base: Path) -> list[tuple[str, Path]]:
+_DISTILLED_IGNORE_PATTERNS = (
+    "transformer/diffusion_pytorch_model*.safetensors",
+    "transformer_2/diffusion_pytorch_model*.safetensors",
+)
+
+
+def _find_expert_sources(model: dict) -> list[tuple[str, Path]]:
+    experts = model.get("distilled_experts")
+    if not experts:
+        return []
+    filenames = [experts["high_noise_file"], experts["low_noise_file"]]
+    local_experts = local_model_dir(model["id"]) / "experts"
+    if all((local_experts / fn).is_file() for fn in filenames):
+        return [(fn, (local_experts / fn).resolve()) for fn in filenames]
+    snap_root = config.HF_CACHE_DIR / "hub" / ("models--" + experts["repo_id"].replace("/", "--")) / "snapshots"
+    if not snap_root.is_dir():
+        raise RuntimeError(f"Download distilled experts for {model['name']} before mirroring to R2")
+    rev = experts.get("revision")
+    dirs = [snap_root / rev] if rev and (snap_root / rev).is_dir() else [p for p in snap_root.iterdir() if p.is_dir()]
+    for d in dirs:
+        if all((d / fn).is_file() for fn in filenames):
+            return [(fn, (d / fn).resolve()) for fn in filenames]
+    raise RuntimeError(f"Download distilled experts for {model['name']} before mirroring to R2")
+
+
+def _collect_dir_files(base: Path, ignore_patterns: tuple[str, ...] = ()) -> list[tuple[str, Path]]:
     out = []
     for p in sorted(base.rglob("*")):
         if not p.is_file():
@@ -401,6 +427,10 @@ def _collect_dir_files(base: Path) -> list[tuple[str, Path]]:
         if p.name.startswith(".pleo-") or p.name.endswith(".r2tmp"):
             continue
         rel = p.relative_to(base).as_posix()
+        if rel.startswith("experts/"):
+            continue
+        if ignore_patterns and any(fnmatch.fnmatch(rel, pat) for pat in ignore_patterns):
+            continue
         out.append((rel, p.resolve()))
     return out
 
@@ -411,8 +441,8 @@ def push_model_to_r2(
     on_progress: Optional[Callable[[dict], None]] = None,
     hf_key: Optional[str] = None,
 ) -> dict:
-    """Mirror an already-downloaded model's weights, preview decoder, and offline
-    Python wheels into the configured private R2 bucket."""
+    """Mirror an already-downloaded model's weights, distilled experts, preview
+    decoder, and offline Python wheels into the configured private R2 bucket."""
     model_id = model["id"]
     src_dir = _find_local_weights_source(model)
     if not src_dir:
@@ -424,9 +454,12 @@ def push_model_to_r2(
             on_progress({"stage": stage, "bytes": done_bytes, "total_bytes": total_bytes, "progress": pct})
 
     emit("Collecting files & wheels…", 0, 0)
-    weight_files = _collect_dir_files(src_dir)
+    ignore = _DISTILLED_IGNORE_PATTERNS if model.get("distilled_experts") else ()
+    weight_files = _collect_dir_files(src_dir, ignore_patterns=ignore)
     if not weight_files:
         raise RuntimeError("No model weight files found on disk")
+
+    expert_entries = _find_expert_sources(model)
 
     preview_entries: list[tuple[str, Path]] = []
     try:
@@ -443,7 +476,12 @@ def push_model_to_r2(
 
     # Build upload plan: (section, rel_path, r2_key, local_path, size)
     plan: list[tuple[str, str, str, Path, int]] = []
-    for section, items in (("weights", weight_files), ("preview", preview_entries), ("wheels", wheel_entries)):
+    for section, items in (
+        ("weights", weight_files),
+        ("experts", expert_entries),
+        ("preview", preview_entries),
+        ("wheels", wheel_entries),
+    ):
         for rel, path in items:
             plan.append((section, rel, f"{model_id}/{section}/{rel}", path, path.stat().st_size))
 
@@ -456,7 +494,7 @@ def push_model_to_r2(
     with httpx.Client(timeout=timeout) as client:
         try:
             old = json.loads(r2.get_bytes(client, f"{model_id}/manifest.json"))
-            for section in ("weights", "preview", "wheels"):
+            for section in ("weights", "experts", "preview", "wheels"):
                 for entry in old.get(section, []):
                     existing_hashes[f"{model_id}/{section}/{entry['path']}"] = (entry["size"], entry["sha256"])
         except Exception:
@@ -464,7 +502,7 @@ def push_model_to_r2(
 
     lock = threading.Lock()
     done_bytes = 0
-    manifest_sections: dict[str, list[dict]] = {"weights": [], "preview": [], "wheels": []}
+    manifest_sections: dict[str, list[dict]] = {"weights": [], "experts": [], "preview": [], "wheels": []}
 
     def add_bytes(n: int):
         nonlocal done_bytes
@@ -545,6 +583,7 @@ def install_model_from_r2(
         raise RuntimeError("Invalid R2 model manifest")
 
     weights_root = local_model_dir(model_id)
+    experts_root = weights_root / "experts"
     preview_root = local_preview_dir(model_id)
     wheels_root = local_wheels_dir(model_id)
     weights_root.mkdir(parents=True, exist_ok=True)
@@ -554,7 +593,12 @@ def install_model_from_r2(
     ready_marker.unlink(missing_ok=True)
 
     jobs: list[tuple[str, Path, int, Optional[str]]] = []
-    for section, dest_root in (("weights", weights_root), ("preview", preview_root), ("wheels", wheels_root)):
+    for section, dest_root in (
+        ("weights", weights_root),
+        ("experts", experts_root),
+        ("preview", preview_root),
+        ("wheels", wheels_root),
+    ):
         for entry in manifest.get(section, []):
             dest = _validate_rel(dest_root, entry["path"])
             jobs.append((f"{model_id}/{section}/{entry['path']}", dest, int(entry["size"]), entry.get("sha256")))

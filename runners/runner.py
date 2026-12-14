@@ -209,25 +209,32 @@ def _load_wan(model: dict):
         raise RuntimeError(f"Wan 2.2 A14B needs an ~80 GB GPU; detected {total_gib:.1f} GB")
 
     experts = model["distilled_experts"]
-    high_path = _verified_hf_file(experts["repo_id"], experts["high_noise_file"],
-                                  experts["revision"], experts["high_noise_sha256"])
-    low_path = _verified_hf_file(experts["repo_id"], experts["low_noise_file"],
-                                 experts["revision"], experts["low_noise_sha256"])
+    local_dir = CONFIG.get("local_model_dir")
+    use_local = bool(local_dir and Path(local_dir).is_dir())
+    local_high = Path(local_dir) / "experts" / experts["high_noise_file"] if use_local else None
+    local_low = Path(local_dir) / "experts" / experts["low_noise_file"] if use_local else None
+    high_path = str(local_high) if (local_high and local_high.is_file()) else _verified_hf_file(
+        experts["repo_id"], experts["high_noise_file"], experts["revision"], experts["high_noise_sha256"])
+    low_path = str(local_low) if (local_low and local_low.is_file()) else _verified_hf_file(
+        experts["repo_id"], experts["low_noise_file"], experts["revision"], experts["low_noise_sha256"])
+    source_id = local_dir if use_local else model["repo_id"]
+    rev_kwargs = {"local_files_only": True} if use_local else {"revision": model.get("revision")}
+    cfg_rev_kwargs = {"local_files_only": True} if use_local else {"config_revision": model.get("revision")}
     high = WanTransformer3DModel.from_single_file(
-        high_path, config=model["repo_id"], subfolder="transformer",
-        config_revision=model.get("revision"), torch_dtype=torch.bfloat16, low_cpu_mem_usage=True)
+        high_path, config=source_id, subfolder="transformer",
+        torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, **cfg_rev_kwargs)
     low = WanTransformer3DModel.from_single_file(
-        low_path, config=model["repo_id"], subfolder="transformer_2",
-        config_revision=model.get("revision"), torch_dtype=torch.bfloat16, low_cpu_mem_usage=True)
+        low_path, config=source_id, subfolder="transformer_2",
+        torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, **cfg_rev_kwargs)
 
     # Keep the VAE in float32 for decode quality. Accelerate moves only the
     # component currently in use to CUDA, so the two 14B experts never overlap.
     vae = AutoencoderKLWan.from_pretrained(
-        model["repo_id"], subfolder="vae", revision=model.get("revision"),
-        torch_dtype=torch.float32, low_cpu_mem_usage=True)
+        source_id, subfolder="vae",
+        torch_dtype=torch.float32, low_cpu_mem_usage=True, **rev_kwargs)
     pipe = WanImageToVideoPipeline.from_pretrained(
-        model["repo_id"], transformer=high, transformer_2=low, vae=vae,
-        revision=model.get("revision"), torch_dtype=torch.bfloat16, low_cpu_mem_usage=True)
+        source_id, transformer=high, transformer_2=low, vae=vae,
+        torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, **rev_kwargs)
 
     # LightX2V selects four indices from the 1000-step grid, then applies its
     # sigma shift. Passing the unshifted sigmas reproduces both its model

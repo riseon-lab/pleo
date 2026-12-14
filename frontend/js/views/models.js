@@ -57,8 +57,7 @@ export async function render(root) {
     if (weightChip) chips.push(weightChip);
     if (m.running) chips.push(chip(`running · ${m.runner_status}`, m.runner_status === 'busy' ? 'busy' : 'ok'));
 
-    const r2Supported = !m.distilled_experts;
-    const r2Ready = r2Supported && hasR2();
+    const r2Ready = hasR2();
     const actions = [];
     if (m.weights === 'none') {
       if (r2Ready) {

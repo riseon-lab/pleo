@@ -205,7 +205,43 @@ def main():
             except ValueError as e:
                 assert "Unsafe manifest path" in str(e)
 
-    print("PASS r2_mirror SigV4, multipart upload, resumable push, verified pull, and traversal guard")
+            # 6. Distilled-experts model (Wan 2.2) skips ignored base DiTs and mirrors experts/
+            wan_model = {
+                "id": "wan-2.2-i2v-a14b-lightning",
+                "name": "Wan 2.2",
+                "family": "wan2.2-i2v",
+                "repo_id": "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+                "revision": "revW",
+                "reqs": "wan-2.2.txt",
+                "distilled_experts": {
+                    "repo_id": "lightx2v/Wan2.2-Distill-Models",
+                    "revision": "revE",
+                    "high_noise_file": "high.safetensors",
+                    "low_noise_file": "low.safetensors",
+                },
+            }
+            wan_snap = hf_dir / "hub" / "models--Wan-AI--Wan2.2-I2V-A14B-Diffusers" / "snapshots" / "revW"
+            (wan_snap / "transformer").mkdir(parents=True)
+            (wan_snap / "model_index.json").write_text("{}")
+            (wan_snap / "transformer" / "config.json").write_text("{}")
+            (wan_snap / "transformer" / "diffusion_pytorch_model-00001.safetensors").write_bytes(b"SKIP-ME")
+            exp_snap = hf_dir / "hub" / "models--lightx2v--Wan2.2-Distill-Models" / "snapshots" / "revE"
+            exp_snap.mkdir(parents=True)
+            (exp_snap / "high.safetensors").write_bytes(b"HIGH-EXPERT")
+            (exp_snap / "low.safetensors").write_bytes(b"LOW-EXPERT")
+
+            wan_manifest = r2_mirror.push_model_to_r2(wan_model, cfg_r2)
+            weight_paths = [e["path"] for e in wan_manifest["weights"]]
+            assert "transformer/config.json" in weight_paths
+            assert "transformer/diffusion_pytorch_model-00001.safetensors" not in weight_paths
+            assert [e["path"] for e in wan_manifest["experts"]] == ["high.safetensors", "low.safetensors"]
+
+            r2_mirror.install_model_from_r2(wan_model, cfg_r2)
+            assert r2_mirror.local_weights_ready("wan-2.2-i2v-a14b-lightning")
+            assert (r2_mirror.local_model_dir("wan-2.2-i2v-a14b-lightning") / "experts" / "high.safetensors").read_bytes() == b"HIGH-EXPERT"
+            assert (r2_mirror.local_model_dir("wan-2.2-i2v-a14b-lightning") / "experts" / "low.safetensors").read_bytes() == b"LOW-EXPERT"
+
+    print("PASS r2_mirror SigV4, multipart upload, resumable push, verified pull, distilled experts, and traversal guard")
 
 
 if __name__ == "__main__":
