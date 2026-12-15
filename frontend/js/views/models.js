@@ -76,7 +76,7 @@ export async function render(root) {
     if (m.weights === 'downloaded' && r2Ready) {
       actions.push(h('button', {
         class: 'btn small ghost', onclick: async () => {
-          if (await confirmModal('Mirror to R2', `Upload ${m.name} weights, preview decoder, and offline Python wheels to your private R2 bucket?`))
+          if (await confirmModal('Mirror to R2', `Upload ${m.name} weights, preview decoder, and offline Python wheels to your private R2 bucket?`, 'Mirror to R2'))
             mirrorToR2(m);
         },
       }, 'Mirror to R2'));
