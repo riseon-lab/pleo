@@ -16,10 +16,11 @@ async def lifespan(app: FastAPI):
     config.ensure_dirs()
     events.bind_loop(asyncio.get_running_loop())
     yield
-    from . import captioner_manager, training
+    from . import captioner_manager, training, upscaler
     await runner_manager.stop_runner()
     await captioner_manager.shutdown()
     await training.shutdown()
+    await upscaler.shutdown()
 
 
 app = FastAPI(title="Pleo", lifespan=lifespan)
@@ -65,6 +66,7 @@ from .loras import router as loras_router        # noqa: E402
 from .models_api import router as models_router  # noqa: E402
 from .settings_api import router as settings_router  # noqa: E402
 from .training import router as training_router  # noqa: E402
+from .upscaler import router as upscale_router     # noqa: E402
 
 app.include_router(auth_router)
 app.include_router(assets_router)
@@ -76,6 +78,7 @@ app.include_router(loras_router)
 app.include_router(models_router)
 app.include_router(settings_router)
 app.include_router(training_router)
+app.include_router(upscale_router)
 
 app.mount("/", StaticFiles(directory=str(config.ROOT / "frontend"), html=True), name="frontend")
 

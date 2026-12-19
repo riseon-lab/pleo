@@ -87,6 +87,12 @@
       "name": "LoRA Trainer (ai-toolkit)",
       "repo_id": null,
       "reqs": "trainer.txt"
+    },
+    "upscaler": {
+      "id": "upscaler",
+      "name": "SeedVR2 Upscaler (Images & Video)",
+      "repo_id": "numz/SeedVR2_comfyUI",
+      "reqs": "seedvr2.txt"
     }
   },
   "moderation_source": {

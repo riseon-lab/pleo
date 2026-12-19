@@ -11,11 +11,13 @@ import * as loras from './views/loras.js';
 import * as settings from './views/settings.js';
 import * as datastudio from './views/datastudio.js';
 import * as training from './views/training.js';
+import * as upscale from './views/upscale.js';
 
 const ROUTES = [
   { path: 'running', label: 'Create', icon: 'running', view: running },
   { path: 'character-swap', label: 'Character Swap', icon: 'swap', view: { render: root => running.render(root, 'character-swap') } },
   { path: 'cars', label: 'Car studio', icon: 'cars', view: { render: root => running.render(root, 'cars') } },
+  { path: 'upscale', label: 'Upscale', icon: 'upscale', view: upscale },
   { path: 'models', label: 'Models', icon: 'models', view: models },
   { path: 'assets', label: 'Library', icon: 'assets', view: assets },
   { path: 'loras', label: 'LoRA library', icon: 'loras', view: loras },
@@ -195,7 +197,7 @@ function buildSidebar() {
   const nav = clear(document.getElementById('side-nav'));
   for (const r of ROUTES) {
     const item = h('button', { class: 'nav-item', dataset: { path: r.path }, onclick: () => { setNavigationOpen(false); location.hash = `#/${r.path}`; } });
-    item.append(icon({ running: 'sparkles', swap: 'camera', cars: 'car', models: 'box', assets: 'photo', loras: 'adjustments', data: 'database', training: 'school' }[r.icon]));
+    item.append(icon({ running: 'sparkles', swap: 'camera', cars: 'car', upscale: 'zoom-in', models: 'box', assets: 'photo', loras: 'adjustments', data: 'database', training: 'school' }[r.icon]));
     item.append(h('span', { class: 'nav-label' }, r.label));
     nav.append(item);
   }
@@ -244,7 +246,7 @@ async function route() {
   }
 }
 
-function viewType(path) { document.body.classList.toggle('is-studio', ['running', 'cars', 'character-swap'].includes(path)); }
+function viewType(path) { document.body.classList.toggle('is-studio', ['running', 'cars', 'character-swap', 'upscale'].includes(path)); }
 
 export function logoutAndReload() {
   api('/api/auth/logout', { method: 'POST' }).catch(() => { });

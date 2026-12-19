@@ -1,0 +1,16 @@
+# SeedVR2 standalone upscaler environment (runs numz/ComfyUI-SeedVR2_VideoUpscaler
+# inference_cli.py). torch/torchvision come from the container via --system-site-packages.
+safetensors>=0.4.5
+numpy
+tqdm
+psutil
+einops
+omegaconf>=2.3.0
+diffusers>=0.33.1
+peft>=0.17.0
+rotary-embedding-torch>=0.5.3
+opencv-python-headless
+gguf
+matplotlib
+av>=14,<17
+huggingface_hub>=0.27.1
