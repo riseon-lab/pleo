@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from runners import seedvr2_runner
+from runners import rife_vfi, seedvr2_runner
 
 
 def _install_stubs_for_upscaler():
@@ -215,6 +215,77 @@ class UpscalerBackendHelperTest(unittest.TestCase):
         self.assertEqual((w, h), (1800, 1200))
         with Image.open(io.BytesIO(out)) as img:
             self.assertEqual(img.size, (1800, 1200))
+
+
+    def test_rife_readiness_and_fps_allowlist(self):
+        u = self.upscaler
+        self.assertEqual(u._VALID_TARGET_FPS, {0, 24, 30, 48, 60})
+        with tempfile.TemporaryDirectory() as td:
+            rdir = Path(td)
+            with patch.object(u, "RIFE_MODELS_DIR", rdir):
+                self.assertFalse(u._rife_ready())
+                (rdir / u.RIFE_FILE).write_bytes(b"rife-weights")
+                self.assertTrue(u._rife_ready())
+
+
+class RifeVfiTest(unittest.TestCase):
+    def test_schedule_20_to_60_exact_3x(self):
+        sched = rife_vfi.compute_sample_schedule(101, 20.0, 60.0)
+        self.assertEqual(len(sched), 301)
+        self.assertEqual(sched[0], (0, 0, 0.0))
+        self.assertEqual(sched[1][0:2], (0, 1))
+        self.assertAlmostEqual(sched[1][2], 1 / 3, places=5)
+        self.assertEqual(sched[2][0:2], (0, 1))
+        self.assertAlmostEqual(sched[2][2], 2 / 3, places=5)
+        self.assertEqual(sched[3], (1, 1, 0.0))
+        self.assertEqual(sched[-1], (100, 100, 0.0))
+
+    def test_schedule_20_to_30_arbitrary_1_5x(self):
+        sched = rife_vfi.compute_sample_schedule(101, 20.0, 30.0)
+        self.assertEqual(len(sched), 151)
+        self.assertEqual(sched[0], (0, 0, 0.0))
+        self.assertEqual(sched[1][0:2], (0, 1))
+        self.assertAlmostEqual(sched[1][2], 2 / 3, places=5)
+        self.assertEqual(sched[2][0:2], (1, 2))
+        self.assertAlmostEqual(sched[2][2], 1 / 3, places=5)
+        self.assertEqual(sched[3], (2, 2, 0.0))
+        self.assertEqual(sched[-1], (100, 100, 0.0))
+        # Ensure sequential decoder invariant: i0 never moves backward or jumps > 1
+        prev_i0 = 0
+        for i0, i1, t in sched:
+            self.assertGreaterEqual(i0, prev_i0)
+            self.assertLessEqual(i0 - prev_i0, 1)
+            self.assertIn(i1, (i0, i0 + 1))
+            self.assertGreaterEqual(t, 0.0)
+            self.assertLess(t, 1.0)
+            prev_i0 = i0
+
+    def test_schedule_wan_16_to_30_and_60(self):
+        s30 = rife_vfi.compute_sample_schedule(81, 16.0, 30.0)
+        self.assertEqual(len(s30), 151)
+        self.assertEqual(s30[0], (0, 0, 0.0))
+        self.assertEqual(s30[-1], (80, 80, 0.0))
+
+        s60 = rife_vfi.compute_sample_schedule(81, 16.0, 60.0)
+        self.assertEqual(len(s60), 301)
+        self.assertEqual(s60[-1], (80, 80, 0.0))
+
+    def test_detect_rife_v426_config_shapes(self):
+        class _FakeTensor:
+            def __init__(self, shape):
+                self.shape = shape
+
+        sd = {
+            "encode.cnn3.weight": _FakeTensor((16, 4, 4, 4)),
+            "blocks.0.conv0.1.0.weight": _FakeTensor((192, 96, 3, 3)),
+            "blocks.1.conv0.1.0.weight": _FakeTensor((128, 64, 3, 3)),
+            "blocks.2.conv0.1.0.weight": _FakeTensor((96, 48, 3, 3)),
+            "blocks.3.conv0.1.0.weight": _FakeTensor((64, 32, 3, 3)),
+            "blocks.4.conv0.1.0.weight": _FakeTensor((32, 16, 3, 3)),
+        }
+        head_ch, channels = rife_vfi.detect_rife_config(sd)
+        self.assertEqual(head_ch, 4)
+        self.assertEqual(channels, (192, 128, 96, 64, 32))
 
 
 if __name__ == "__main__":

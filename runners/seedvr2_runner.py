@@ -110,6 +110,8 @@ def main() -> None:
     ap.add_argument("--color-correction", default="lab")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--batch-size", type=int, default=5)
+    ap.add_argument("--target-fps", type=float, default=0.0)
+    ap.add_argument("--rife-weights", default="")
     args = ap.parse_args()
 
     import torch
@@ -168,9 +170,16 @@ def main() -> None:
         produced = candidates[0]
 
     if args.kind == "video":
-        print("[seedvr2] encoding browser-ready H.264 MP4…", flush=True)
-        w, h, fps = _reencode_h264(produced, out_path)
-        print(f"[seedvr2] done {w}x{h} @ {fps:.1f}fps", flush=True)
+        if args.target_fps > 0 and args.rife_weights:
+            print(f"[seedvr2] boosting frame rate to {args.target_fps:.0f} fps with RIFE v4.26…", flush=True)
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import rife_vfi
+            w, h, fps, _ = rife_vfi.interpolate_video(produced, out_path, Path(args.rife_weights), args.target_fps)
+            print(f"[seedvr2] done {w}x{h} @ {fps:.1f}fps", flush=True)
+        else:
+            print("[seedvr2] encoding browser-ready H.264 MP4…", flush=True)
+            w, h, fps = _reencode_h264(produced, out_path)
+            print(f"[seedvr2] done {w}x{h} @ {fps:.1f}fps", flush=True)
         if produced != out_path:
             produced.unlink(missing_ok=True)
     elif produced != out_path:

@@ -25,6 +25,14 @@ const VIDEO_BATCHES = [
   { value: 17, label: '17 frames (max temporal consistency)' },
 ];
 
+const FPS_OPTIONS = [
+  { value: 0, label: 'Keep original' },
+  { value: 24, label: '24 fps (cinematic)' },
+  { value: 30, label: '30 fps (recommended)' },
+  { value: 48, label: '48 fps' },
+  { value: 60, label: '60 fps (ultra smooth)' },
+];
+
 const ACCEPTED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'video/mp4']);
 
 function inferMime(file) {
@@ -234,6 +242,51 @@ export async function render(root) {
           !m.ready ? dlBtn : null,
           m.present ? delBtn : null)));
     }
+
+    if (status.rife) {
+      const r = status.rife;
+      const isRifeDl = dlBusy && dl.file === r.file;
+      const rBadge = h('span', {
+        class: `badge ${r.ready ? 'ok' : isRifeDl ? 'busy' : ''}`,
+      }, r.ready ? 'Downloaded' : isRifeDl ? `${Math.round(dl.progress || 0)}%` : fmtBytes(r.size));
+      const rDlBtn = h('button', {
+        class: 'btn small ghost',
+        disabled: dlBusy,
+        onclick: async () => {
+          rDlBtn.disabled = true;
+          try {
+            const keys = getApiKeys();
+            await api('/api/upscale/rife/download', {
+              method: 'POST',
+              body: { hf_key: keys.hf || null },
+            });
+            toast('Downloading RIFE v4.26 (22 MB)…');
+          } catch (e) { toast(e.message, 'error'); }
+          await refreshStatus();
+        },
+      }, isRifeDl ? 'Downloading…' : 'Download');
+      const rDelBtn = h('button', {
+        class: 'btn small danger',
+        disabled: isRifeDl,
+        onclick: async () => {
+          if (!await confirmModal('Delete RIFE weights', `Remove ${r.file} from disk?`)) return;
+          try {
+            await api('/api/upscale/rife', { method: 'DELETE' });
+            toast('RIFE weights removed', 'success');
+          } catch (e) { toast(e.message, 'error'); }
+          await refreshStatus();
+        },
+      }, 'Delete');
+      modelList.append(h('div', { class: 'upscale-model-row' },
+        h('div', { class: 'upscale-model-info' },
+          h('strong', {}, r.label),
+          h('span', { class: 'muted' }, `${r.file} · auto-downloads on first FPS boost if missing`)),
+        h('div', { class: 'row gap' },
+          rBadge,
+          !r.ready ? rDlBtn : null,
+          r.present ? rDelBtn : null)));
+    }
+
     setupBody.append(modelList);
 
     if (dlBusy || (dl.status === 'error' && dl.detail)) {
@@ -279,15 +332,34 @@ export async function render(root) {
   }, 'Clear');
 
   const modelSel = h('select', {});
-  const resSel = h('select', {}, RESOLUTIONS.map(r =>
-    h('option', { value: String(r.value), selected: r.value === 1440 }, r.label)));
+  const modelField = h('label', { class: 'field' },
+    h('span', {}, 'SeedVR2 model'),
+    modelSel);
+
+  const resSel = h('select', {});
   const colorSel = h('select', {}, COLOR_MODES.map(c =>
     h('option', { value: c.value, selected: c.value === 'lab' }, c.label)));
+  const colorField = h('label', { class: 'field' },
+    h('span', {}, 'Color correction'),
+    colorSel);
+
+  const fpsSel = h('select', {}, FPS_OPTIONS.map(f =>
+    h('option', { value: String(f.value), selected: f.value === 0 }, f.label)));
+  const fpsField = h('label', { class: 'field', hidden: true },
+    h('span', {}, 'Frame rate boost (RIFE v4.26)'),
+    fpsSel,
+    h('span', { class: 'muted' }, 'Runs after SeedVR2 (or standalone if resolution is set to Keep original).'));
+
   const seedInput = h('input', { type: 'number', value: '42', min: '0', max: '2147483647' });
   const randSeedBtn = h('button', {
     type: 'button', class: 'btn small ghost',
     onclick: () => { seedInput.value = String(Math.floor(Math.random() * 1000000)); },
   }, 'Random');
+  const seedField = h('div', { class: 'field' },
+    h('span', {}, 'Seed'),
+    h('div', { class: 'row gap' },
+      seedInput,
+      randSeedBtn));
 
   const batchSel = h('select', {}, VIDEO_BATCHES.map(b =>
     h('option', { value: String(b.value), selected: b.value === 5 }, b.label)));
@@ -299,31 +371,64 @@ export async function render(root) {
   const runBtn = h('button', { type: 'button', class: 'btn upscale-run-btn', onclick: startUpscale }, 'Upscale');
   const cancelBtn = h('button', { type: 'button', class: 'btn danger', hidden: true, onclick: cancelUpscale }, 'Stop');
 
+  function populateResSelect(isVideo) {
+    const prev = resSel.value || '1440';
+    clear(resSel);
+    if (isVideo) {
+      resSel.append(h('option', { value: '0' }, 'Keep original (FPS boost only)'));
+    }
+    for (const r of RESOLUTIONS) {
+      resSel.append(h('option', { value: String(r.value) }, r.label));
+    }
+    if (isVideo && prev === '0') resSel.value = '0';
+    else if (RESOLUTIONS.some(r => String(r.value) === prev)) resSel.value = prev;
+    else resSel.value = '1440';
+  }
+  populateResSelect(false);
+
+  function syncFieldVisibility() {
+    const isVideo = source?.mime === 'video/mp4';
+    const fpsOnly = isVideo && resSel.value === '0';
+    fpsField.hidden = !isVideo;
+    modelField.hidden = fpsOnly;
+    colorField.hidden = fpsOnly;
+    seedField.hidden = fpsOnly;
+    batchField.hidden = !isVideo || fpsOnly;
+  }
+
+  resSel.onchange = () => {
+    if (source?.mime === 'video/mp4' && resSel.value === '0' && fpsSel.value === '0') {
+      fpsSel.value = '30';
+    }
+    syncFieldVisibility();
+    syncRunButton();
+  };
+  fpsSel.onchange = () => {
+    if (source?.mime === 'video/mp4' && resSel.value === '0' && fpsSel.value === '0') {
+      resSel.value = '1440';
+    }
+    syncFieldVisibility();
+    syncRunButton();
+  };
+
   const controlsCard = h('div', { class: 'orbit-controls upscale-controls' },
     h('div', { class: 'field' },
       h('span', {}, 'Source image or video'),
       dropZone,
       fileInput,
       h('div', { class: 'row gap', style: 'margin-top:8px' }, chooseLibBtn, uploadBtn, clearSrcBtn)),
-    h('label', { class: 'field' },
-      h('span', {}, 'SeedVR2 model'),
-      modelSel),
+    modelField,
     h('div', { class: 'upscale-grid2' },
       h('label', { class: 'field' },
         h('span', {}, 'Target resolution'),
         resSel),
-      h('label', { class: 'field' },
-        h('span', {}, 'Color correction'),
-        colorSel)),
-    h('div', { class: 'field' },
-      h('span', {}, 'Seed'),
-      h('div', { class: 'row gap' },
-        seedInput,
-        randSeedBtn)),
+      colorField),
+    fpsField,
+    seedField,
     batchField,
     h('div', { class: 'row gap', style: 'margin-top:16px' }, runBtn, cancelBtn),
     h('p', { class: 'muted', style: 'margin:10px 0 0' },
-      'Upscaled results are encrypted in your browser and automatically saved to Library. Running SeedVR2 temporarily unloads any active generation model to free VRAM.'));
+      'Finished results are encrypted in your browser and automatically saved to Library. Running SeedVR2/RIFE temporarily unloads any active generation model to free VRAM.'));
 
   function populateModelSelect() {
     const prev = modelSel.value;
@@ -345,7 +450,9 @@ export async function render(root) {
     clear(dropPreview);
     clearSrcBtn.hidden = !source;
     const isVideo = source?.mime === 'video/mp4';
-    batchField.hidden = !isVideo;
+    populateResSelect(isVideo);
+    if (!isVideo) fpsSel.value = '0';
+    syncFieldVisibility();
 
     if (!source) {
       dropPreview.append(
@@ -529,7 +636,7 @@ export async function render(root) {
               h('span', { class: 'compare-pill' }, 'Before'),
               h('video', { src: source.url, controls: true, loop: true, playsinline: true })),
             h('div', { class: 'upscale-video-pane' },
-              h('span', { class: 'compare-pill' }, 'After'),
+              h('span', { class: 'compare-pill' }, (result.meta?.target_fps || activeJob?.target_fps) ? `After · ${result.meta?.target_fps || activeJob?.target_fps} fps` : 'After'),
               h('video', { src: result.url, controls: true, loop: true, playsinline: true }))));
         } else {
           const shownUrl = viewMode === 'before' && hasBefore ? source.url : result.url;
@@ -599,8 +706,12 @@ export async function render(root) {
         statusLine.textContent = 'Upscale cancelled.';
         statusLine.style.color = '';
       } else if (activeJob.status === 'done') {
-        const dims = result?.width && result?.height ? ` (${result.width} × ${result.height})` : '';
-        statusLine.textContent = `Upscale complete${dims}${result?.savedAssetId ? ' · saved encrypted to Library' : ''}`;
+        const parts = [];
+        if (result?.width && result?.height) parts.push(`${result.width} × ${result.height}`);
+        const fpsVal = result?.meta?.target_fps || activeJob.target_fps;
+        if (fpsVal) parts.push(`${fpsVal} fps`);
+        const info = parts.length ? ` (${parts.join(' · ')})` : '';
+        statusLine.textContent = `Complete${info}${result?.savedAssetId ? ' · saved encrypted to Library' : ''}`;
         statusLine.style.color = 'var(--ok)';
       } else {
         statusLine.textContent = activeJob.stage || 'Upscaling…';
@@ -616,10 +727,23 @@ export async function render(root) {
 
   function syncRunButton() {
     const busy = Boolean(activeJob && (activeJob.status === 'starting' || activeJob.status === 'running'));
+    const isVideo = source?.mime === 'video/mp4';
+    const targetFps = isVideo ? Number(fpsSel.value || 0) : 0;
+    const fpsOnly = isVideo && resSel.value === '0' && targetFps > 0;
     const selectedModel = status.models.find(m => m.file === modelSel.value);
-    const modelReady = status.mock || (status.env === 'ready' && status.runtime?.present && selectedModel?.ready);
-    runBtn.disabled = busy || !source || !modelReady;
-    runBtn.textContent = busy ? 'Upscaling…' : 'Upscale';
+    const ready = status.mock || (fpsOnly
+      ? status.env === 'ready'
+      : (status.env === 'ready' && status.runtime?.present && selectedModel?.ready));
+    runBtn.disabled = busy || !source || !ready;
+    if (busy) {
+      runBtn.textContent = fpsOnly ? 'Interpolating…' : 'Upscaling…';
+    } else if (fpsOnly) {
+      runBtn.textContent = `Boost to ${targetFps} fps`;
+    } else if (isVideo && targetFps > 0) {
+      runBtn.textContent = `Upscale + ${targetFps} fps`;
+    } else {
+      runBtn.textContent = 'Upscale';
+    }
     cancelBtn.hidden = !busy;
   }
 
@@ -630,13 +754,15 @@ export async function render(root) {
     runBtn.disabled = true;
     try {
       const keys = getApiKeys();
+      const isVideo = source.mime === 'video/mp4';
       const headers = {
         'X-Pleo-Mime': source.mime,
         'X-Pleo-Model': modelSel.value,
         'X-Pleo-Resolution': resSel.value,
         'X-Pleo-Color': colorSel.value,
         'X-Pleo-Seed': String(parseInt(seedInput.value, 10) || 42),
-        'X-Pleo-Batch': source.mime === 'video/mp4' ? batchSel.value : '1',
+        'X-Pleo-Batch': isVideo ? batchSel.value : '1',
+        'X-Pleo-Target-Fps': isVideo ? fpsSel.value : '0',
       };
       if (keys.hf) headers['X-Pleo-Hf-Key'] = keys.hf;
       const res = await api('/api/upscale/run', { method: 'POST', body: source.bytes, headers });
@@ -728,7 +854,7 @@ export async function render(root) {
   root.append(
     h('div', { class: 'orbit-head' },
       h('h1', {}, 'Upscale'),
-      status.mock ? h('span', { class: 'badge warn' }, 'mock mode') : h('span', { class: 'badge' }, 'SeedVR2')),
+      status.mock ? h('span', { class: 'badge warn' }, 'mock mode') : h('span', { class: 'badge' }, 'SeedVR2 · RIFE')),
     setupDetails,
     h('div', { class: 'orbit-workspace upscale-workspace' }, controlsCard, viewerCard),
   );

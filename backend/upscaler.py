@@ -38,6 +38,12 @@ SEEDVR2_HF_REPO = "numz/SeedVR2_comfyUI"
 SEEDVR2_VAE_FILE = "ema_vae_fp16.safetensors"
 SEEDVR2_VAE_SIZE = 501324814
 
+RIFE_MODELS_DIR = config.MODELS_DIR / "rife"
+RIFE_HF_REPO = "Comfy-Org/Frame-Interpolation"
+RIFE_HF_SUBPATH = "frame_interpolation/rife_v4.26.safetensors"
+RIFE_FILE = "rife_v4.26.safetensors"
+RIFE_SIZE = 22674688
+
 UPSCALER_MODELS = [
     {
         "file": "seedvr2_ema_7b_sharp_fp16.safetensors",
@@ -64,6 +70,7 @@ UPSCALER_MODELS = [
 _MODEL_MAP = {m["file"]: m for m in UPSCALER_MODELS}
 _VALID_COLORS = {"lab", "wavelet", "none"}
 _VALID_BATCHES = {1, 5, 9, 13, 17}
+_VALID_TARGET_FPS = {0, 24, 30, 48, 60}
 
 _runtime = {"status": "idle", "detail": ""}
 _runtime_lock = threading.Lock()
@@ -88,6 +95,15 @@ def _model_ready(filename: str) -> bool:
     p = SEEDVR2_MODELS_DIR / filename
     vae = SEEDVR2_MODELS_DIR / SEEDVR2_VAE_FILE
     return p.is_file() and p.stat().st_size > 0 and vae.is_file() and vae.stat().st_size > 0
+
+
+def _rife_path() -> Path:
+    return RIFE_MODELS_DIR / RIFE_FILE
+
+
+def _rife_ready() -> bool:
+    p = _rife_path()
+    return p.is_file() and p.stat().st_size > 0
 
 
 def _public_job() -> Optional[dict]:
@@ -126,6 +142,13 @@ def upscale_status():
         "runtime": rt,
         "vae_ready": True if config.MOCK else (SEEDVR2_MODELS_DIR / SEEDVR2_VAE_FILE).is_file(),
         "models": models_out,
+        "rife": {
+            "file": RIFE_FILE,
+            "label": "RIFE v4.26 · Frame rate boost (24 / 30 / 48 / 60 fps)",
+            "size": RIFE_SIZE,
+            "ready": True if config.MOCK else _rife_ready(),
+            "present": _rife_path().is_file(),
+        },
         "download": dl,
         "job": _public_job(),
     }
@@ -263,6 +286,82 @@ def delete_upscale_model(filename: str):
     return {"ok": True, "removed": removed}
 
 
+def _ensure_rife_weights(hf_key: Optional[str]) -> Path:
+    dest = _rife_path()
+    if dest.is_file() and dest.stat().st_size == RIFE_SIZE:
+        return dest
+    from .models_api import _enable_hf_transfer
+    _enable_hf_transfer()
+    os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
+    from huggingface_hub import hf_hub_download
+
+    RIFE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    cached = Path(hf_hub_download(
+        RIFE_HF_REPO, RIFE_HF_SUBPATH,
+        cache_dir=str(config.HF_CACHE_DIR / "hub"),
+        token=hf_key or None,
+    ))
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        shutil.copy2(cached, tmp)
+        os.replace(tmp, dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+class RifeDownloadBody(BaseModel):
+    hf_key: Optional[str] = None
+
+
+@router.post("/rife/download")
+def download_rife_model(body: RifeDownloadBody):
+    if config.MOCK:
+        return {"ok": True, "mock": True}
+    with _dl_lock:
+        if _dl["status"] == "downloading":
+            raise HTTPException(409, "A model download is already in progress")
+        _dl.update(status="downloading", file=RIFE_FILE, progress=0, detail="Downloading RIFE v4.26 (22 MB)…")
+    threading.Thread(target=_download_rife_worker, args=(body.hf_key,), daemon=True).start()
+    return {"ok": True}
+
+
+def _download_rife_worker(hf_key: Optional[str]) -> None:
+    def pub(status: str, progress: float, detail: str):
+        with _dl_lock:
+            _dl.update(status=status, file=RIFE_FILE, progress=progress, detail=detail)
+        events.publish({
+            "type": "upscale_download",
+            "file": RIFE_FILE,
+            "status": status,
+            "progress": progress,
+            "detail": detail,
+        })
+
+    try:
+        pub("downloading", 10, "Downloading RIFE v4.26 (22 MB)…")
+        _ensure_rife_weights(hf_key)
+        pub("done", 100, "Ready")
+        with _dl_lock:
+            _dl.update(status="idle", file=None, progress=100, detail="")
+    except Exception as e:
+        pub("error", 0, str(e)[:300])
+
+
+@router.delete("/rife")
+def delete_rife_model():
+    with _dl_lock:
+        if _dl["status"] == "downloading" and _dl["file"] == RIFE_FILE:
+            raise HTTPException(409, "Download in progress")
+    p = _rife_path()
+    removed = False
+    if p.is_file():
+        p.unlink()
+        removed = True
+    return {"ok": True, "removed": removed}
+
+
 @router.post("/run")
 async def run_upscale(request: Request):
     global _job, _cancel_flag
@@ -277,24 +376,31 @@ async def run_upscale(request: Request):
         resolution = int(request.headers.get("x-pleo-resolution") or "1440")
         seed = int(request.headers.get("x-pleo-seed") or "42")
         batch_size = int(request.headers.get("x-pleo-batch") or ("5" if is_video else "1"))
+        target_fps = int(request.headers.get("x-pleo-target-fps") or "0")
     except ValueError:
         raise HTTPException(400, "Invalid numeric parameter")
-    if resolution < 512 or resolution > 2160:
-        raise HTTPException(400, "Resolution must be between 512 and 2160")
+    if target_fps not in _VALID_TARGET_FPS:
+        raise HTTPException(400, "target_fps must be one of 0, 24, 30, 48, 60")
+    if not is_video:
+        target_fps = 0
+    fps_only = is_video and resolution == 0 and target_fps > 0
+    if not fps_only and (resolution < 512 or resolution > 2160):
+        raise HTTPException(400, "Resolution must be between 512 and 2160 (or 0 for video FPS-only boost)")
     color = (request.headers.get("x-pleo-color") or "lab").strip().lower()
     if color not in _VALID_COLORS:
         raise HTTPException(400, "color_correction must be lab, wavelet, or none")
-    if is_video and batch_size not in _VALID_BATCHES:
+    if is_video and not fps_only and batch_size not in _VALID_BATCHES:
         raise HTTPException(400, "Video batch_size must be one of 1, 5, 9, 13, 17")
     hf_key = (request.headers.get("x-pleo-hf-key") or "").strip() or None
 
     if not config.MOCK:
         if env_status("upscaler")["status"] != "ready":
             raise HTTPException(409, "Create the SeedVR2 environment first")
-        if not _runtime_present():
-            raise HTTPException(409, "Install the SeedVR2 runtime first")
-        if not _model_ready(model_file):
-            raise HTTPException(409, f"Download {model_file} first")
+        if not fps_only:
+            if not _runtime_present():
+                raise HTTPException(409, "Install the SeedVR2 runtime first")
+            if not _model_ready(model_file):
+                raise HTTPException(409, f"Download {model_file} first")
 
     max_bytes = config.MAX_VIDEO_ASSET_BYTES if is_video else config.MAX_IMAGE_ASSET_BYTES
     chunks = []
@@ -316,10 +422,11 @@ async def run_upscale(request: Request):
         _job = {
             "id": job_id,
             "status": "starting",
-            "stage": "Preparing SeedVR2…",
+            "stage": f"Preparing RIFE v4.26 ({target_fps} fps)…" if fps_only else "Preparing SeedVR2…",
             "kind": "video" if is_video else "image",
-            "model": model_file,
+            "model": RIFE_FILE if fps_only else model_file,
             "resolution": resolution,
+            "target_fps": target_fps,
             "color_correction": color,
             "seed": seed,
             "batch_size": batch_size if is_video else 1,
@@ -333,7 +440,7 @@ async def run_upscale(request: Request):
         _publish_job()
 
     asyncio.get_running_loop().create_task(
-        _upscale_task(job_id, raw, mime, model_file, resolution, color, seed, batch_size, hf_key)
+        _upscale_task(job_id, raw, mime, model_file, resolution, color, seed, batch_size, target_fps, hf_key)
     )
     return {"ok": True, "job": _public_job()}
 
@@ -347,18 +454,34 @@ async def _upscale_task(
     color: str,
     seed: int,
     batch_size: int,
+    target_fps: int,
     hf_key: Optional[str],
 ) -> None:
     global _proc
     is_video = mime == "video/mp4"
+    fps_only = is_video and resolution == 0 and target_fps > 0
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"pleo-upscale-{job_id}-"))
     try:
-        # Free VRAM from any active Qwen/Wan runner before starting SeedVR2.
+        # Free VRAM from any active Qwen/Wan runner before starting SeedVR2/RIFE.
         await runner_manager.stop_runner()
+
+        rife_weights: Optional[Path] = None
+        if not config.MOCK and is_video and target_fps > 0:
+            if not _rife_ready():
+                if _job:
+                    _job["status"] = "running"
+                    _job["stage"] = "Downloading RIFE v4.26 (22 MB)…"
+                    _publish_job()
+            rife_weights = await asyncio.to_thread(_ensure_rife_weights, hf_key)
 
         if _job:
             _job["status"] = "running"
-            _job["stage"] = f"Upscaling with {model_file} → {resolution}p…"
+            if fps_only:
+                _job["stage"] = f"Boosting frame rate → {target_fps} fps (RIFE v4.26)…"
+            elif is_video and target_fps > 0:
+                _job["stage"] = f"Upscaling with {model_file} → {resolution}p @ {target_fps} fps…"
+            else:
+                _job["stage"] = f"Upscaling with {model_file} → {resolution}p…"
             _publish_job()
 
         if config.MOCK:
@@ -371,9 +494,16 @@ async def _upscale_task(
             out_ext = ".mp4" if is_video else ".png"
             out_path = tmp_dir / f"output{out_ext}"
             in_path.write_bytes(raw)
-            out_bytes, out_mime, out_w, out_h = await _run_real_seedvr2(
-                in_path, out_path, is_video, model_file, resolution, color, seed, batch_size, hf_key
-            )
+            if fps_only:
+                assert rife_weights is not None
+                out_bytes, out_mime, out_w, out_h = await _run_rife_only(
+                    in_path, out_path, rife_weights, target_fps, hf_key
+                )
+            else:
+                out_bytes, out_mime, out_w, out_h = await _run_real_seedvr2(
+                    in_path, out_path, is_video, model_file, resolution, color, seed, batch_size,
+                    target_fps, rife_weights, hf_key,
+                )
 
         if _cancel_flag:
             if _job and _job["id"] == job_id:
@@ -384,9 +514,10 @@ async def _upscale_task(
 
         result_id = new_id()
         meta = {
-            "source": "seedvr2",
-            "model": model_file,
+            "source": "rife" if fps_only else ("seedvr2+rife" if (is_video and target_fps > 0) else "seedvr2"),
+            "model": RIFE_FILE if fps_only else model_file,
             "resolution": resolution,
+            "target_fps": target_fps if is_video else None,
             "color_correction": color,
             "seed": seed,
             "width": out_w,
@@ -430,32 +561,7 @@ def _mock_upscale(raw: bytes, is_video: bool, resolution: int) -> tuple[bytes, s
         return buf.getvalue(), "image/png", nw, nh
 
 
-async def _run_real_seedvr2(
-    in_path: Path,
-    out_path: Path,
-    is_video: bool,
-    model_file: str,
-    resolution: int,
-    color: str,
-    seed: int,
-    batch_size: int,
-    hf_key: Optional[str],
-) -> tuple[bytes, str, Optional[int], Optional[int]]:
-    global _proc
-    cmd = [
-        str(python_path("upscaler")),
-        str(config.ROOT / "runners" / "seedvr2_runner.py"),
-        "--runtime-dir", str(SEEDVR2_DIR),
-        "--model-dir", str(SEEDVR2_MODELS_DIR),
-        "--dit-model", model_file,
-        "--input", str(in_path),
-        "--output", str(out_path),
-        "--kind", "video" if is_video else "image",
-        "--resolution", str(resolution),
-        "--color-correction", color,
-        "--seed", str(seed),
-        "--batch-size", str(batch_size if is_video else 1),
-    ]
+async def _run_subprocess(cmd: list[str], hf_key: Optional[str], label: str) -> None:
     env = runner_env(hf_key)
     env["HF_XET_HIGH_PERFORMANCE"] = "1"
 
@@ -480,10 +586,64 @@ async def _run_real_seedvr2(
                 _publish_job()
         rc = proc.wait()
         if rc != 0:
-            raise RuntimeError(tail[-1] if tail else f"SeedVR2 exited with code {rc}")
+            raise RuntimeError(tail[-1] if tail else f"{label} exited with code {rc}")
         return tail
 
     await asyncio.to_thread(run_sync)
+
+
+async def _run_rife_only(
+    in_path: Path,
+    out_path: Path,
+    rife_weights: Path,
+    target_fps: int,
+    hf_key: Optional[str],
+) -> tuple[bytes, str, Optional[int], Optional[int]]:
+    cmd = [
+        str(python_path("upscaler")),
+        str(config.ROOT / "runners" / "rife_vfi.py"),
+        "--input", str(in_path),
+        "--output", str(out_path),
+        "--weights", str(rife_weights),
+        "--target-fps", str(target_fps),
+    ]
+    await _run_subprocess(cmd, hf_key, "RIFE")
+    if not out_path.is_file():
+        raise RuntimeError("RIFE finished without writing output")
+    return out_path.read_bytes(), "video/mp4", None, None
+
+
+async def _run_real_seedvr2(
+    in_path: Path,
+    out_path: Path,
+    is_video: bool,
+    model_file: str,
+    resolution: int,
+    color: str,
+    seed: int,
+    batch_size: int,
+    target_fps: int,
+    rife_weights: Optional[Path],
+    hf_key: Optional[str],
+) -> tuple[bytes, str, Optional[int], Optional[int]]:
+    cmd = [
+        str(python_path("upscaler")),
+        str(config.ROOT / "runners" / "seedvr2_runner.py"),
+        "--runtime-dir", str(SEEDVR2_DIR),
+        "--model-dir", str(SEEDVR2_MODELS_DIR),
+        "--dit-model", model_file,
+        "--input", str(in_path),
+        "--output", str(out_path),
+        "--kind", "video" if is_video else "image",
+        "--resolution", str(resolution),
+        "--color-correction", color,
+        "--seed", str(seed),
+        "--batch-size", str(batch_size if is_video else 1),
+    ]
+    if is_video and target_fps > 0 and rife_weights is not None:
+        cmd.extend(["--target-fps", str(target_fps), "--rife-weights", str(rife_weights)])
+
+    await _run_subprocess(cmd, hf_key, "SeedVR2")
     if not out_path.is_file():
         raise RuntimeError("SeedVR2 finished without writing output")
     data = out_path.read_bytes()
