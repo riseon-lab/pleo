@@ -12,6 +12,8 @@ Protocol (localhost HTTP, NDJSON streaming on /generate):
 Mock mode synthesizes images and a tiny MP4 so the whole app can be exercised
 without a GPU or any ML dependencies.
 """
+from __future__ import annotations
+
 import argparse
 import base64
 import gc
@@ -27,6 +29,7 @@ import threading
 import traceback
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 CONFIG: dict = {}
 VIDEO_KINDS = {"img2video", "motion2video", "video2video"}
@@ -309,6 +312,35 @@ def _load_vace(model: dict):
     return pipe
 
 
+def _qwen21_placement(precision: str | None, total_gib: float) -> tuple[bool, bool]:
+    """Return (use_fp8, use_cpu_offload) for Qwen-Image-2.1 based on precision and GPU VRAM."""
+    use_fp8 = (precision or "").lower() == "fp8"
+    if use_fp8:
+        # ~17.9 GB total weights in FP8 -> stay 100% resident on 32 GB+ cards.
+        return True, total_gib < 28.0
+    # ~33.1 GB total weights in BF16 -> stay 100% resident on 48 GB+ cards (L40S, A6000, PRO 6000).
+    return False, total_gib < 44.0
+
+
+def _apply_qwen21_fp8(pipe) -> None:
+    import torch
+    from diffusers.hooks import apply_layerwise_casting
+
+    pipe.transformer.enable_layerwise_casting(
+        storage_dtype=torch.float8_e4m3fn,
+        compute_dtype=torch.bfloat16,
+    )
+    if getattr(pipe, "text_encoder", None) is not None:
+        apply_layerwise_casting(
+            pipe.text_encoder,
+            storage_dtype=torch.float8_e4m3fn,
+            compute_dtype=torch.bfloat16,
+            skip_modules_pattern=(
+                "embed_tokens", "norm", "lm_head", "patch_embed", "rotary_emb", "visual.merger",
+            ),
+        )
+
+
 def real_load():
     os.environ.setdefault("HF_HOME", CONFIG["hf_home"])
     import torch
@@ -330,9 +362,24 @@ def real_load():
             pipe = DiffusionPipeline.from_pretrained(model["repo_id"], torch_dtype=dtype)
         if torch.cuda.is_available():
             if model["family"] == "qwen-image-2.1":
-                # Encode, denoise and decode sequentially instead of holding
-                # the Qwen3-VL encoder and the 7B transformer on CUDA together.
-                pipe.enable_model_cpu_offload()
+                if hasattr(pipe, "vae") and pipe.vae is not None:
+                    if hasattr(pipe.vae, "enable_tiling"):
+                        pipe.vae.enable_tiling()
+                    if hasattr(pipe.vae, "enable_slicing"):
+                        pipe.vae.enable_slicing()
+                total_gib = torch.cuda.get_device_properties(0).total_memory / 2 ** 30
+                use_fp8, use_offload = _qwen21_placement(model.get("precision"), total_gib)
+                if use_fp8:
+                    _apply_qwen21_fp8(pipe)
+                print(
+                    f"[runner] {model['id']} precision={'fp8' if use_fp8 else 'bf16'} "
+                    f"vram={total_gib:.1f}GiB offload={use_offload}",
+                    flush=True,
+                )
+                if use_offload:
+                    pipe.enable_model_cpu_offload()
+                else:
+                    pipe = pipe.to("cuda")
             else:
                 pipe = pipe.to("cuda")
     STATE["pipe"] = pipe
@@ -722,8 +769,12 @@ def real_generate(params: dict, emit) -> dict:
             names.append(name)
             weights.append(lora["strength"])
         pipe.set_adapters(names, adapter_weights=weights)
+        if family == "qwen-image-2.1" and (model.get("precision") or "").lower() == "fp8":
+            from diffusers.hooks.layerwise_casting import _disable_peft_input_autocast
+            _disable_peft_input_autocast(pipe.transformer)
 
-    total = params["steps"]
+    sample_sigmas = getattr(pipe.config, "sample_sigmas", None) if hasattr(pipe, "config") else None
+    total = len(sample_sigmas) if (family == "qwen-image-2.1" and sample_sigmas) else params["steps"]
     kwargs = dict(
         prompt=params["prompt"], num_inference_steps=total,
         width=params["width"], height=params["height"], generator=generator,

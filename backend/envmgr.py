@@ -23,8 +23,21 @@ _states: dict[str, dict] = {}  # model_id -> {status, detail}
 _lock = threading.Lock()
 
 
+def _env_key(model_id: str) -> str:
+    try:
+        return get_component(model_id).get("env_id") or model_id
+    except Exception:
+        return model_id
+
+
+def _shared_ids(env_key: str) -> list[str]:
+    from .registry import all_components, all_models
+    ids = [c["id"] for c in all_models() + all_components() if (c.get("env_id") or c["id"]) == env_key]
+    return ids or [env_key]
+
+
 def env_dir(model_id: str) -> Path:
-    return config.ENVS_DIR / model_id
+    return config.ENVS_DIR / _env_key(model_id)
 
 
 def python_path(model_id: str) -> Path:
@@ -33,21 +46,24 @@ def python_path(model_id: str) -> Path:
 
 
 def env_status(model_id: str) -> dict:
+    key = _env_key(model_id)
     with _lock:
-        state = _states.get(model_id)
+        state = _states.get(key)
     if state:
         return state
-    if python_path(model_id).exists() and (env_dir(model_id) / ".pleo-ready").exists():
+    if python_path(key).exists() and (env_dir(key) / ".pleo-ready").exists():
         return {"status": "ready", "detail": ""}
-    if env_dir(model_id).exists():
+    if env_dir(key).exists():
         return {"status": "error", "detail": "env exists but install did not finish"}
     return {"status": "none", "detail": ""}
 
 
 def _set_state(model_id: str, status: str, detail: str = "") -> None:
+    key = _env_key(model_id)
     with _lock:
-        _states[model_id] = {"status": status, "detail": detail}
-    events.publish({"type": "env", "model_id": model_id, "status": status, "detail": detail})
+        _states[key] = {"status": status, "detail": detail}
+    for mid in _shared_ids(key):
+        events.publish({"type": "env", "model_id": mid, "status": status, "detail": detail})
 
 
 def _run_pip(model_id: str, *args: str) -> None:
@@ -66,32 +82,33 @@ def _run_pip(model_id: str, *args: str) -> None:
 
 
 def _create_env_worker(model: dict) -> None:
-    model_id = model["id"]
-    d = env_dir(model_id)
+    key = _env_key(model["id"])
+    d = env_dir(key)
     try:
-        _set_state(model_id, "creating")
+        _set_state(key, "creating")
         subprocess.run(
             [sys.executable, "-m", "venv", "--system-site-packages", str(d)],
             check=True, capture_output=True, timeout=300,
         )
-        wheels_dir = config.WHEELS_DIR / model_id
+        wheels_dir = config.WHEELS_DIR / key
         offline = wheels_dir.is_dir() and any(wheels_dir.glob("*.whl"))
         reqs = config.ROOT / "runners" / "reqs" / model["reqs"]
         if offline and reqs.exists():
-            _set_state(model_id, "installing", f"offline pip install -r {reqs.name}")
-            _run_pip(model_id, "install", "--no-index", "--find-links", str(wheels_dir), "-r", str(reqs))
+            _set_state(key, "installing", f"offline pip install -r {reqs.name}")
+            _run_pip(key, "install", "--no-index", "--find-links", str(wheels_dir), "-r", str(reqs))
         else:
-            _set_state(model_id, "installing", "upgrading pip")
-            _run_pip(model_id, "install", "--upgrade", "pip")
+            _set_state(key, "installing", "upgrading pip")
+            _run_pip(key, "install", "--upgrade", "pip")
             if reqs.exists():
-                _set_state(model_id, "installing", f"pip install -r {reqs.name}")
-                _run_pip(model_id, "install", "-r", str(reqs))
+                _set_state(key, "installing", f"pip install -r {reqs.name}")
+                _run_pip(key, "install", "-r", str(reqs))
         (d / ".pleo-ready").touch()
         with _lock:
-            _states.pop(model_id, None)
-        events.publish({"type": "env", "model_id": model_id, "status": "ready", "detail": ""})
+            _states.pop(key, None)
+        for mid in _shared_ids(key):
+            events.publish({"type": "env", "model_id": mid, "status": "ready", "detail": ""})
     except Exception as e:
-        _set_state(model_id, "error", str(e)[:300])
+        _set_state(key, "error", str(e)[:300])
 
 
 def install_env_sync(model: dict) -> None:
@@ -133,12 +150,14 @@ def create_env(model_id: str):
 @router.delete("/{model_id}")
 def delete_env(model_id: str):
     get_component(model_id)
-    status = env_status(model_id)["status"]
+    key = _env_key(model_id)
+    status = env_status(key)["status"]
     if status in ("creating", "installing"):
         raise HTTPException(409, "Install in progress")
-    if env_dir(model_id).exists():
-        shutil.rmtree(env_dir(model_id))
+    if env_dir(key).exists():
+        shutil.rmtree(env_dir(key))
     with _lock:
-        _states.pop(model_id, None)
-    events.publish({"type": "env", "model_id": model_id, "status": "none", "detail": ""})
+        _states.pop(key, None)
+    for mid in _shared_ids(key):
+        events.publish({"type": "env", "model_id": mid, "status": "none", "detail": ""})
     return {"ok": True}

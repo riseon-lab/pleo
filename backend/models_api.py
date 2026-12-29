@@ -65,12 +65,16 @@ def _wanted(source: dict, filename: str) -> bool:
             and not any(fnmatch.fnmatch(filename, pattern) for pattern in source.get("ignore", [])))
 
 
+def _weights_key(model: dict) -> str:
+    return model.get("weights_id") or model["id"]
+
+
 def _weights_status(model: dict) -> str:
     with _dl_lock:
-        dl = _downloads.get(model["id"])
+        dl = _downloads.get(model["id"]) or _downloads.get(_weights_key(model))
     if dl and dl["status"] in ("downloading", "mirroring"):
         return dl["status"]
-    if r2_mirror.local_weights_ready(model["id"]):
+    if r2_mirror.local_weights_ready(_weights_key(model)):
         return "downloaded"
     if all(_source_ready(source) for source in _sources(model)):
         return "downloaded"
@@ -85,9 +89,9 @@ def list_models():
         with _dl_lock:
             dl = _downloads.get(m["id"], {})
         out.append({
-            **{k: m.get(k) for k in ("id", "name", "family", "kind", "repo_id", "defaults", "notes", "trainable", "dim_multiple", "video", "distilled_experts", "lora_defaults", "output_mime", "supports_reference_image")},
+            **{k: m.get(k) for k in ("id", "name", "family", "kind", "repo_id", "defaults", "notes", "trainable", "dim_multiple", "video", "distilled_experts", "lora_defaults", "output_mime", "supports_reference_image", "precision")},
             "weights": _weights_status(m),
-            "weights_source": "r2" if r2_mirror.local_weights_ready(m["id"]) else None,
+            "weights_source": "r2" if r2_mirror.local_weights_ready(_weights_key(m)) else None,
             "download": {k: dl.get(k) for k in ("progress", "detail", "status")} if dl else None,
             "env": env_status(m["id"])["status"] if not config.MOCK else "mock",
             "running": runner["model_id"] == m["id"] and runner["status"] in ("starting", "loading", "ready", "busy"),
@@ -141,6 +145,7 @@ def _download_worker(model: dict, token: str | None) -> None:
     model_id = model["id"]
     try:
         _enable_hf_transfer()
+        os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
         from huggingface_hub import snapshot_download
         events.publish({"type": "model_download", "model_id": model_id, "status": "downloading", "progress": 0})
         for source in _sources(model):

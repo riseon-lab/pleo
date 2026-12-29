@@ -16,8 +16,72 @@
         "height": 1024,
         "seed": -1
       },
-      "notes": "Unified image generation and editing with an optional reference image and native transparency. 40 steps, CFG 1 by default; CPU offload reduces VRAM use. Use LoRAs made for Qwen-Image-2.1, not earlier Qwen models. Qwen Research License.",
+      "notes": "Unified image generation and editing with an optional reference image and native transparency. 40 steps, CFG 1 by default; stays resident in VRAM on 48 GB+ GPUs. Use LoRAs made for Qwen-Image-2.1, not earlier Qwen models. Qwen Research License.",
       "trainable": true,
+      "dim_multiple": 16
+    },
+    {
+      "id": "qwen-image-2.1-fp8",
+      "name": "Qwen Image 2.1 · FP8",
+      "family": "qwen-image-2.1",
+      "kind": "txt2img",
+      "repo_id": "Qwen/Qwen-Image-2.1",
+      "env_id": "qwen-image-2.1",
+      "weights_id": "qwen-image-2.1",
+      "precision": "fp8",
+      "reqs": "qwen-image-2.1.txt",
+      "supports_reference_image": true,
+      "defaults": {
+        "steps": 40,
+        "cfg": 1.0,
+        "width": 1024,
+        "height": 1024,
+        "seed": -1
+      },
+      "notes": "FP8 layerwise storage with BF16 compute (~17.9 GB total, near-identical quality to BF16). Stays 100% resident in VRAM on 32–48 GB GPUs (RTX PRO 4500, 5090, A6000, L40S) and runs cleanly on 24 GB cards (RTX 4090, PRO 4000, 3090). Shares weights and venv with Qwen Image 2.1.",
+      "trainable": false,
+      "dim_multiple": 16
+    },
+    {
+      "id": "qwen-image-2.1-turbo",
+      "name": "Qwen Image 2.1 Turbo",
+      "family": "qwen-image-2.1",
+      "kind": "txt2img",
+      "repo_id": "Qwen/Qwen-Image-2.1-Turbo",
+      "env_id": "qwen-image-2.1",
+      "reqs": "qwen-image-2.1.txt",
+      "supports_reference_image": true,
+      "defaults": {
+        "steps": 8,
+        "cfg": 1.0,
+        "width": 1024,
+        "height": 1024,
+        "seed": -1
+      },
+      "notes": "Official 8-step distilled Qwen Image 2.1 (5× faster, CFG 1, built-in 8-step sigma schedule). Supports multi-reference editing, transparency, and Qwen 2.1 LoRAs. Stays resident in VRAM on 48 GB+ GPUs. Shares venv with Qwen Image 2.1.",
+      "trainable": false,
+      "dim_multiple": 16
+    },
+    {
+      "id": "qwen-image-2.1-turbo-fp8",
+      "name": "Qwen Image 2.1 Turbo · FP8",
+      "family": "qwen-image-2.1",
+      "kind": "txt2img",
+      "repo_id": "Qwen/Qwen-Image-2.1-Turbo",
+      "env_id": "qwen-image-2.1",
+      "weights_id": "qwen-image-2.1-turbo",
+      "precision": "fp8",
+      "reqs": "qwen-image-2.1.txt",
+      "supports_reference_image": true,
+      "defaults": {
+        "steps": 8,
+        "cfg": 1.0,
+        "width": 1024,
+        "height": 1024,
+        "seed": -1
+      },
+      "notes": "Best for 24–48 GB budget GPUs ($0.50–$0.99/hr): 8-step Turbo speed + FP8 storage (~17.9 GB total) with BF16 compute and full LoRA support. Shares weights with Qwen Image 2.1 Turbo and venv with Qwen Image 2.1.",
+      "trainable": false,
       "dim_multiple": 16
     },
     {

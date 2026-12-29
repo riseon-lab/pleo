@@ -68,8 +68,9 @@ async def start_runner(model_id: str, hf_key: Optional[str] = None) -> None:
             python = str(python_path(model_id))
 
         runner_cfg = config.TMP_DIR / f"runner-{model_id}.json"
-        local_dir = r2_mirror.local_model_dir(model_id) if r2_mirror.local_weights_ready(model_id) else None
-        local_preview = r2_mirror.local_preview_file(model_id)
+        weights_id = model.get("weights_id") or model_id
+        local_dir = r2_mirror.local_model_dir(weights_id) if r2_mirror.local_weights_ready(weights_id) else None
+        local_preview = r2_mirror.local_preview_file(weights_id)
         runner_cfg.write_text(json.dumps({
             "model": model,
             "mock": config.MOCK,

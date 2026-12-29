@@ -51,7 +51,7 @@ export async function render(root, workspace = 'create') {
   const car = workspace === 'cars';
   const swapping = workspace === 'character-swap';
   const [modelsRes, queueRes] = await Promise.all([api('/api/models'), api('/api/queue')]);
-  const models = car || swapping ? modelsRes.models.filter(m => m.id === 'qwen-image-2.1') : modelsRes.models;
+  const models = car || swapping ? modelsRes.models.filter(m => m.family === 'qwen-image-2.1') : modelsRes.models;
   if (!models.length) {
     root.append(h('div', { class: 'card' }, h('h2', {}, 'No models configured'), h('p', { class: 'muted' }, 'Add entries to models.json.')));
     return;
@@ -543,7 +543,7 @@ export async function render(root, workspace = 'create') {
   }
 
   function supportsMultiRef() {
-    return !car && !swapping && model.id === 'qwen-image-2.1' && model.supports_reference_image;
+    return !car && !swapping && model.family === 'qwen-image-2.1' && model.supports_reference_image;
   }
 
   function allRefs() {
@@ -662,7 +662,7 @@ export async function render(root, workspace = 'create') {
   }
 
   function supportsStyleSheet() {
-    return !car && !swapping && model.id === 'qwen-image-2.1' && model.supports_reference_image;
+    return !car && !swapping && model.family === 'qwen-image-2.1' && model.supports_reference_image;
   }
 
   function syncStyleSheet() {
