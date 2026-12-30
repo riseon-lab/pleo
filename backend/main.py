@@ -1,7 +1,12 @@
 """Pleo backend entrypoint: FastAPI on :3000 serving the API and the static
 frontend. Run with `python -m backend.main`."""
 import asyncio
+import os
 from contextlib import asynccontextmanager
+
+# Enable Hugging Face Xet high-performance transfers before huggingface_hub
+# is imported anywhere in the backend process.
+os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
 
 import uvicorn
 from fastapi import FastAPI, Request

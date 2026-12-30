@@ -117,26 +117,30 @@ _hf_transfer_checked = False
 
 
 def _enable_hf_transfer() -> None:
-    """Install (if missing) and enable Rust-backed hf_transfer for 10x faster HF pulls."""
+    """Enable Hugging Face's high-performance transfer backend (hf_xet on modern
+    huggingface_hub, falling back to hf_transfer on older builds)."""
     global _hf_transfer_checked
+    os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
     with _hf_transfer_lock:
         if not _hf_transfer_checked:
             _hf_transfer_checked = True
             try:
-                import hf_transfer  # noqa: F401
+                import hf_xet  # noqa: F401
             except ImportError:
                 try:
                     subprocess.run(
-                        [sys.executable, "-m", "pip", "install", "--quiet", "hf-transfer"],
+                        [sys.executable, "-m", "pip", "install", "--quiet", "hf-xet"],
                         check=True, capture_output=True, timeout=120,
                     )
                 except Exception:
-                    return
+                    pass
     try:
-        import hf_transfer  # noqa: F401
         import huggingface_hub.constants as hf_const
-        os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
-        hf_const.HF_HUB_ENABLE_HF_TRANSFER = True
+        if hasattr(hf_const, "HF_XET_HIGH_PERFORMANCE"):
+            hf_const.HF_XET_HIGH_PERFORMANCE = True
+        else:
+            os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+            hf_const.HF_HUB_ENABLE_HF_TRANSFER = True
     except Exception:
         pass
 
@@ -166,42 +170,82 @@ def _download_worker(model: dict, token: str | None) -> None:
         events.publish({"type": "model_download", "model_id": model_id, "status": "error", "detail": str(e)[:300]})
 
 
+def _cache_bytes_for_sources(sources: list[dict]) -> int:
+    """Count on-disk bytes for HF sources, including in-progress blobs/*.incomplete."""
+    total = 0
+    seen_dirs: set[str] = set()
+    for source in sources:
+        cache_dir = runner_manager.hub_cache_dir_for(source["repo_id"])
+        key = str(cache_dir)
+        if key in seen_dirs:
+            continue
+        seen_dirs.add(key)
+        blobs = cache_dir / "blobs"
+        if blobs.is_dir():
+            for f in blobs.iterdir():
+                try:
+                    if f.is_file() and not f.name.endswith(".lock"):
+                        total += f.stat().st_size
+                except OSError:
+                    pass
+            continue
+        snapshots = cache_dir / "snapshots"
+        if snapshots.is_dir():
+            revision = source.get("revision")
+            dirs = [snapshots / revision] if revision else [p for p in snapshots.iterdir() if p.is_dir()]
+            for directory in dirs:
+                if directory.is_dir():
+                    for f in directory.rglob("*"):
+                        try:
+                            if f.is_file() and _wanted(source, f.relative_to(directory).as_posix()):
+                                total += f.stat().st_size
+                        except OSError:
+                            pass
+    return total
+
+
 def _poll_progress(model: dict, token: str | None) -> None:
-    """Rough progress: watch on-disk size vs. total repo size."""
+    """Live progress: watch blobs/ (including *.incomplete) vs. total repo size + MB/s."""
     import time
     model_id = model["id"]
+    sources = _sources(model)
     total = None
     try:
         from huggingface_hub import HfApi
         total = 0
-        for source in _sources(model):
+        for source in sources:
             info = HfApi(token=token).model_info(source["repo_id"], revision=source.get("revision"), files_metadata=True)
             total += sum(f.size or 0 for f in info.siblings if _wanted(source, f.rfilename))
         total = total or None
     except Exception:
         pass
+    prev_size = _cache_bytes_for_sources(sources)
+    prev_t = time.monotonic()
     while True:
         with _dl_lock:
             dl = _downloads.get(model_id)
             if not dl or dl["status"] != "downloading":
                 return
-        size = 0
-        for source in _sources(model):
-            snapshots = runner_manager.hub_cache_dir_for(source["repo_id"]) / "snapshots"
-            if snapshots.exists():
-                revision = source.get("revision")
-                dirs = [snapshots / revision] if revision else [p for p in snapshots.iterdir() if p.is_dir()]
-                for directory in dirs:
-                    if directory.is_dir():
-                        size += sum(f.stat().st_size for f in directory.rglob("*")
-                                    if f.is_file() and _wanted(source, f.relative_to(directory).as_posix()))
-        progress = min(100, round(size / total * 100, 1)) if total else None
+        now = time.monotonic()
+        size = _cache_bytes_for_sources(sources)
+        dt = max(0.1, now - prev_t)
+        rate_mb = max(0.0, (size - prev_size) / (1024 * 1024) / dt)
+        prev_size, prev_t = size, now
+        shown_size = min(size, total) if total else size
+        progress = min(100, round(shown_size / total * 100, 1)) if total else None
+        gb_done = shown_size / (1024 ** 3)
+        if total:
+            gb_tot = total / (1024 ** 3)
+            detail = f"{gb_done:.1f} / {gb_tot:.1f} GB" + (f" · {rate_mb:.0f} MB/s" if rate_mb >= 1.0 else "")
+        else:
+            detail = f"{gb_done:.1f} GB" + (f" · {rate_mb:.0f} MB/s" if rate_mb >= 1.0 else "")
         with _dl_lock:
             if model_id in _downloads:
                 _downloads[model_id]["progress"] = progress
+                _downloads[model_id]["detail"] = detail
         events.publish({"type": "model_download", "model_id": model_id,
                         "status": "downloading", "progress": progress,
-                        "bytes": size, "total_bytes": total})
+                        "bytes": shown_size, "total_bytes": total, "detail": detail})
         time.sleep(2)
 
 
