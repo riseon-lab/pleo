@@ -118,31 +118,46 @@ _hf_transfer_checked = False
 
 def _enable_hf_transfer() -> None:
     """Enable Hugging Face's high-performance transfer backend (hf_xet on modern
-    huggingface_hub, falling back to hf_transfer on older builds)."""
+    huggingface_hub, or hf_transfer on older builds). Never enables a backend
+    unless its package actually imports."""
     global _hf_transfer_checked
     os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
+    try:
+        import huggingface_hub.constants as hf_const
+    except Exception:
+        return
+
+    use_xet = hasattr(hf_const, "HF_XET_HIGH_PERFORMANCE")
+    pkg_mod, pkg_pip = ("hf_xet", "hf-xet") if use_xet else ("hf_transfer", "hf-transfer")
+
     with _hf_transfer_lock:
         if not _hf_transfer_checked:
             _hf_transfer_checked = True
             try:
-                import hf_xet  # noqa: F401
+                __import__(pkg_mod)
             except ImportError:
                 try:
                     subprocess.run(
-                        [sys.executable, "-m", "pip", "install", "--quiet", "hf-xet"],
+                        [sys.executable, "-m", "pip", "install", "--quiet", pkg_pip],
                         check=True, capture_output=True, timeout=120,
                     )
                 except Exception:
                     pass
+
     try:
-        import huggingface_hub.constants as hf_const
-        if hasattr(hf_const, "HF_XET_HIGH_PERFORMANCE"):
-            hf_const.HF_XET_HIGH_PERFORMANCE = True
-        else:
-            os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
-            hf_const.HF_HUB_ENABLE_HF_TRANSFER = True
-    except Exception:
-        pass
+        __import__(pkg_mod)
+    except ImportError:
+        # Never leave HF_HUB_ENABLE_HF_TRANSFER=1 set if hf_transfer isn't installed.
+        if not use_xet:
+            os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
+            hf_const.HF_HUB_ENABLE_HF_TRANSFER = False
+        return
+
+    if use_xet:
+        hf_const.HF_XET_HIGH_PERFORMANCE = True
+    else:
+        os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+        hf_const.HF_HUB_ENABLE_HF_TRANSFER = True
 
 
 def _download_worker(model: dict, token: str | None) -> None:
