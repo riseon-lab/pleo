@@ -322,15 +322,25 @@ def _qwen21_placement(precision: str | None, total_gib: float) -> tuple[bool, bo
     return False, total_gib < 44.0
 
 
-def _apply_qwen21_fp8(pipe) -> None:
+def _apply_qwen21_fp8(pipe, on_gpu: bool = False) -> None:
     import torch
     from diffusers.hooks import apply_layerwise_casting
 
+    # Cast on GPU when available (~0.2s vs ~30-60s on virtualized pod CPUs).
+    # Move one component at a time so peak VRAM stays <= 17.5 GB during load.
+    if on_gpu:
+        pipe.transformer.to("cuda")
     pipe.transformer.enable_layerwise_casting(
         storage_dtype=torch.float8_e4m3fn,
         compute_dtype=torch.bfloat16,
     )
     if getattr(pipe, "text_encoder", None) is not None:
+        if on_gpu:
+            # Briefly park 7.1 GB FP8 transformer on CPU while casting 17.5 GB
+            # text_encoder so even 24 GB cards stay well under peak VRAM.
+            pipe.transformer.to("cpu")
+            torch.cuda.empty_cache()
+            pipe.text_encoder.to("cuda")
         apply_layerwise_casting(
             pipe.text_encoder,
             storage_dtype=torch.float8_e4m3fn,
@@ -339,10 +349,14 @@ def _apply_qwen21_fp8(pipe) -> None:
                 "embed_tokens", "norm", "lm_head", "patch_embed", "rotary_emb", "visual.merger",
             ),
         )
+        if on_gpu:
+            pipe.text_encoder.to("cpu")
+            torch.cuda.empty_cache()
 
 
 def real_load():
     os.environ.setdefault("HF_HOME", CONFIG["hf_home"])
+    os.environ.setdefault("SAFETENSORS_FAST_GPU", "1")
     import torch
     from diffusers import DiffusionPipeline
 
@@ -359,18 +373,19 @@ def real_load():
         if local_dir and Path(local_dir).is_dir():
             pipe = DiffusionPipeline.from_pretrained(local_dir, torch_dtype=dtype, local_files_only=True)
         else:
-            pipe = DiffusionPipeline.from_pretrained(model["repo_id"], torch_dtype=dtype)
+            try:
+                # Skip HF Hub network round-trips when the snapshot is already cached.
+                pipe = DiffusionPipeline.from_pretrained(model["repo_id"], torch_dtype=dtype, local_files_only=True)
+            except Exception:
+                pipe = DiffusionPipeline.from_pretrained(model["repo_id"], torch_dtype=dtype)
         if torch.cuda.is_available():
             if model["family"] == "qwen-image-2.1":
-                if hasattr(pipe, "vae") and pipe.vae is not None:
-                    if hasattr(pipe.vae, "enable_tiling"):
-                        pipe.vae.enable_tiling()
-                    if hasattr(pipe.vae, "enable_slicing"):
-                        pipe.vae.enable_slicing()
+                # Do NOT enable VAE tiling on AutoencoderKLQwenImage21: its tile
+                # blending produces visible vertical purple/green seam artifacts.
                 total_gib = torch.cuda.get_device_properties(0).total_memory / 2 ** 30
                 use_fp8, use_offload = _qwen21_placement(model.get("precision"), total_gib)
                 if use_fp8:
-                    _apply_qwen21_fp8(pipe)
+                    _apply_qwen21_fp8(pipe, on_gpu=True)
                 print(
                     f"[runner] {model['id']} precision={'fp8' if use_fp8 else 'bf16'} "
                     f"vram={total_gib:.1f}GiB offload={use_offload}",
